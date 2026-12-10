@@ -1,0 +1,1062 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fish Reader</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--openidea-bg, #1e1f22);
+      --bg-elevated: var(--openidea-bg-elevated, #2b2d30);
+      --bg-hover: var(--openidea-bg-hover, rgba(255, 255, 255, 0.06));
+      --bg-selected: var(--openidea-bg-selected, rgba(53, 116, 240, 0.22));
+      --bg-input: var(--openidea-bg-input, #1e1f22);
+      --fg: var(--openidea-fg, #bcbec4);
+      --fg-strong: var(--openidea-fg-strong, #dfe1e5);
+      --fg-muted: var(--openidea-fg-muted, #868a91);
+      --border: var(--openidea-border, #393b40);
+      --focus-ring: var(--openidea-focus-ring, #3574f0);
+      --accent: var(--openidea-accent, #3574f0);
+      --fg-on-accent: var(--openidea-fg-on-accent, #ffffff);
+      --danger: var(--openidea-danger, #f75464);
+      --warning: var(--openidea-warning, #e0bb65);
+      --font-ui: var(--openidea-font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+      --font-mono: var(--openidea-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+      --font-size: var(--openidea-font-size, 13px);
+      --scrollbar-thumb: color-mix(in srgb, var(--fg-muted) 65%, transparent);
+      --scrollbar-track: transparent;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-ui);
+      font-size: var(--font-size);
+      line-height: 1.45;
+      overflow: hidden;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-elevated);
+      flex-shrink: 0;
+    }
+
+    .book-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .book-title {
+      color: var(--fg-strong);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .book-sub {
+      color: var(--fg-muted);
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg-strong);
+      font: inherit;
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 1px;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--fg-on-accent);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+      background: var(--accent);
+    }
+
+    .banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--danger) 12%, var(--bg));
+      color: var(--fg-strong);
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+
+    .banner.info {
+      background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+    }
+
+    .banner[hidden] {
+      display: none;
+    }
+
+    .banner-text {
+      min-width: 0;
+      word-break: break-word;
+    }
+
+    .tablist {
+      display: flex;
+      align-items: stretch;
+      gap: 4px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      flex-shrink: 0;
+      overflow-x: auto;
+    }
+
+    .tab {
+      position: relative;
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--fg-muted);
+      font: inherit;
+      font-size: 12.5px;
+      padding: 9px 12px;
+      cursor: pointer;
+      flex: none;
+    }
+
+    .tab:hover {
+      color: var(--fg-strong);
+    }
+
+    .tab:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: -2px;
+      border-radius: 4px;
+    }
+
+    .tab[aria-selected="true"] {
+      color: var(--fg-strong);
+    }
+
+    .tab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 2px solid var(--accent);
+    }
+
+    .panels {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+    }
+
+    .panel {
+      grid-area: 1 / 1;
+      min-height: 0;
+    }
+
+    .panel[hidden] {
+      display: none;
+    }
+
+    .panel-inner {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .search-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .input {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg-input);
+      color: var(--fg-strong);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 6px 10px;
+      font: inherit;
+    }
+
+    .input:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: -1px;
+      border-color: var(--focus-ring);
+    }
+
+    .count {
+      color: var(--fg-muted);
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      white-space: nowrap;
+    }
+
+    .list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 6px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .list {
+        scrollbar-width: auto;
+      }
+
+      .list::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+
+      .list::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 4px;
+      }
+
+      .list::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+      }
+    }
+
+    .list-row {
+      margin: 0;
+      padding: 0;
+    }
+
+    .list-row.chapter-row.deferred {
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 34px;
+    }
+
+    .list-row.hit-row.deferred {
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 54px;
+    }
+
+    .item-btn {
+      width: 100%;
+      text-align: left;
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      padding: 7px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .item-btn:hover {
+      background: var(--bg-hover);
+      color: var(--fg-strong);
+    }
+
+    .item-btn:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: -2px;
+    }
+
+    .item-btn.is-current {
+      background: var(--bg-selected);
+      border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+      color: var(--fg-strong);
+    }
+
+    .chapter-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .chapter-meta {
+      color: var(--fg-muted);
+      font-size: 11px;
+      font-family: var(--font-mono);
+      flex-shrink: 0;
+    }
+
+    .hit-btn {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 3px;
+      padding: 8px 10px;
+    }
+
+    .hit-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--fg-muted);
+    }
+
+    .hit-chapter {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .hit-snippet {
+      color: var(--fg-strong);
+      font-size: 12.5px;
+      word-break: break-all;
+    }
+
+    .hit-snippet mark {
+      background: color-mix(in srgb, var(--accent) 32%, transparent);
+      color: var(--fg-strong);
+      border-radius: 2px;
+      padding: 0 2px;
+    }
+
+    .pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-elevated);
+      flex-shrink: 0;
+    }
+
+    .pager[hidden] {
+      display: none;
+    }
+
+    .pager-info {
+      color: var(--fg-muted);
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+    }
+
+    .pager-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .empty {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--fg-muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .empty-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="book-meta">
+        <div id="book-title" class="book-title">Fish Reader</div>
+        <div id="book-sub" class="book-sub"></div>
+      </div>
+      <div class="actions">
+        <button id="btn-pick" type="button" class="btn">选择路径</button>
+        <button id="btn-import" type="button" class="btn btn-primary">导入 TXT</button>
+        <button id="btn-settings" type="button" class="btn">设置</button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner" role="status" hidden>
+      <span id="banner-text" class="banner-text"></span>
+      <button id="btn-permissions" type="button" class="btn" hidden>前往授权</button>
+    </div>
+
+    <div class="tablist" role="tablist" aria-label="Reader navigation">
+      <button id="tab-chapters" type="button" role="tab" class="tab" aria-selected="true" tabindex="0">章节目录</button>
+      <button id="tab-search" type="button" role="tab" class="tab" aria-selected="false" tabindex="-1">全文搜索</button>
+    </div>
+
+    <main class="panels">
+      <section id="panel-chapters" class="panel" role="tabpanel" aria-labelledby="tab-chapters">
+        <div class="panel-inner">
+          <div class="search-bar">
+            <input id="chapter-filter" class="input" type="search" placeholder="筛选章节标题..." aria-label="筛选章节标题" autocomplete="off" />
+            <span id="chapter-count" class="count" role="status">0</span>
+          </div>
+          <div id="chapter-list" class="list" role="list"></div>
+          <div id="chapter-pager" class="pager" hidden>
+            <span id="chapter-pager-info" class="pager-info"></span>
+            <div class="pager-actions">
+              <button id="btn-ch-prev" type="button" class="btn">上一页</button>
+              <button id="btn-ch-next" type="button" class="btn">下一页</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="panel-search" class="panel" role="tabpanel" aria-labelledby="tab-search" hidden>
+        <div class="panel-inner">
+          <div class="search-bar">
+            <input id="search-input" class="input" type="search" placeholder="输入关键词搜索正文..." aria-label="搜索小说正文" autocomplete="off" />
+            <span id="search-count" class="count" role="status"></span>
+          </div>
+          <div id="search-list" class="list" role="list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const MAX_BYTES = 16 * 1024 * 1024;
+      const DEFER_THRESHOLD = 20;
+      const CHAPTER_PAGE_SIZE = 200;
+
+      const COPY = {
+        zh: {
+          noBook: "尚未加载小说",
+          noBookSub: "点击右上角「选择路径」或「导入 TXT」加载本地 .txt 文件",
+          pick: "选择路径",
+          importBtn: "导入 TXT",
+          settings: "设置",
+          grant: "前往授权",
+          tabChapters: "章节目录",
+          tabSearch: "全文搜索",
+          chapterPlaceholder: "筛选章节标题...",
+          chapterAriaLabel: "筛选章节标题",
+          searchPlaceholder: "输入关键词搜索正文...",
+          searchAriaLabel: "搜索小说正文",
+          emptyChapters: "当前没有可显示的章节，请先加载本地 .txt 小说。",
+          noFilteredChapters: "没有匹配的章节。",
+          loadingChapters: "加载章节中...",
+          searchPrompt: "输入关键词开始全文检索，点击结果即可跳转并刷新底栏。",
+          searching: "搜索中...",
+          noMatches: "未找到匹配内容。",
+          tooLarge: "文件超过 16 MiB 上限，请拆分为较小文件后再导入。",
+          onlyTxt: "仅支持导入 .txt 文本文件。",
+          importFailed: "读取文件失败。",
+          truncatedSuffix: "（仅展示前 200 条）",
+          charsUnit: "字",
+          chaptersUnit: "章",
+          hitsUnit: "条结果",
+          prevPage: "上一页",
+          nextPage: "下一页",
+          pageLabel: (page, total) => `第 ${page} / ${total} 页`,
+        },
+        en: {
+          noBook: "No book loaded",
+          noBookSub: "Click Choose Path or Import TXT to open a local .txt novel",
+          pick: "Choose Path",
+          importBtn: "Import TXT",
+          settings: "Settings",
+          grant: "Grant Access",
+          tabChapters: "Chapters",
+          tabSearch: "Search",
+          chapterPlaceholder: "Filter chapters...",
+          chapterAriaLabel: "Filter chapters",
+          searchPlaceholder: "Search book text...",
+          searchAriaLabel: "Search book text",
+          emptyChapters: "No chapters available. Load a local .txt book first.",
+          noFilteredChapters: "No chapters match your filter.",
+          loadingChapters: "Loading chapters...",
+          searchPrompt: "Type a keyword to search the book. Click a match to jump.",
+          searching: "Searching...",
+          noMatches: "No matching text found.",
+          tooLarge: "File exceeds the 16 MiB OpenIDEA limit.",
+          onlyTxt: "Only .txt files are supported.",
+          importFailed: "Failed to read the selected file.",
+          truncatedSuffix: " (showing first 200)",
+          charsUnit: "chars",
+          chaptersUnit: "chapters",
+          hitsUnit: "matches",
+          prevPage: "Prev",
+          nextPage: "Next",
+          pageLabel: (page, total) => `Page ${page} / ${total}`,
+        },
+      };
+
+      const el = {
+        bookTitle: document.getElementById("book-title"),
+        bookSub: document.getElementById("book-sub"),
+        btnPick: document.getElementById("btn-pick"),
+        btnImport: document.getElementById("btn-import"),
+        btnSettings: document.getElementById("btn-settings"),
+        banner: document.getElementById("banner"),
+        bannerText: document.getElementById("banner-text"),
+        btnPermissions: document.getElementById("btn-permissions"),
+        tabChapters: document.getElementById("tab-chapters"),
+        tabSearch: document.getElementById("tab-search"),
+        panelChapters: document.getElementById("panel-chapters"),
+        panelSearch: document.getElementById("panel-search"),
+        chapterFilter: document.getElementById("chapter-filter"),
+        chapterCount: document.getElementById("chapter-count"),
+        chapterList: document.getElementById("chapter-list"),
+        chapterPager: document.getElementById("chapter-pager"),
+        chapterPagerInfo: document.getElementById("chapter-pager-info"),
+        btnChPrev: document.getElementById("btn-ch-prev"),
+        btnChNext: document.getElementById("btn-ch-next"),
+        searchInput: document.getElementById("search-input"),
+        searchCount: document.getElementById("search-count"),
+        searchList: document.getElementById("search-list"),
+      };
+
+      const tabs = [el.tabChapters, el.tabSearch];
+      let locale = "zh";
+      let state = null;
+      let activeTab = "chapters";
+      let chapterPage = 0;
+      let chapterFilterTimer = null;
+      let chapterRequestId = 0;
+      let chapterScrollPending = false;
+      let searchTimer = null;
+      let searchRequestId = 0;
+      let lastSearchQuery = "";
+
+      function t(key) {
+        return (COPY[locale] || COPY.en)[key] || COPY.en[key] || key;
+      }
+
+      function applyLocale(rawLocale) {
+        locale = String(rawLocale || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+        document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+        el.btnPick.textContent = t("pick");
+        el.btnImport.textContent = t("importBtn");
+        el.btnSettings.textContent = t("settings");
+        el.btnPermissions.textContent = t("grant");
+        el.tabChapters.textContent = t("tabChapters");
+        el.tabSearch.textContent = t("tabSearch");
+        el.chapterFilter.placeholder = t("chapterPlaceholder");
+        el.chapterFilter.setAttribute("aria-label", t("chapterAriaLabel"));
+        el.searchInput.placeholder = t("searchPlaceholder");
+        el.searchInput.setAttribute("aria-label", t("searchAriaLabel"));
+        el.btnChPrev.textContent = t("prevPage");
+        el.btnChNext.textContent = t("nextPage");
+      }
+
+      function send(payload) {
+        if (window.openidea && typeof window.openidea.postMessage === "function") {
+          window.openidea.postMessage(JSON.stringify(payload));
+        }
+      }
+
+      function closeDialog() {
+        if (window.openidea && window.openidea.dialog && typeof window.openidea.dialog.close === "function") {
+          window.openidea.dialog.close();
+        }
+      }
+
+      function showBanner(message, isError, showGrant) {
+        if (!message) {
+          el.banner.hidden = true;
+          el.btnPermissions.hidden = true;
+          return;
+        }
+        el.bannerText.textContent = message;
+        el.banner.classList.toggle("info", !isError);
+        el.banner.hidden = false;
+        el.btnPermissions.hidden = !showGrant;
+      }
+
+      function selectTab(name, focusTab) {
+        activeTab = name === "search" ? "search" : "chapters";
+        const isChapters = activeTab === "chapters";
+
+        el.tabChapters.setAttribute("aria-selected", String(isChapters));
+        el.tabChapters.tabIndex = isChapters ? 0 : -1;
+        el.tabSearch.setAttribute("aria-selected", String(!isChapters));
+        el.tabSearch.tabIndex = isChapters ? -1 : 0;
+
+        el.panelChapters.hidden = !isChapters;
+        el.panelSearch.hidden = isChapters;
+
+        if (focusTab) {
+          (isChapters ? el.tabChapters : el.tabSearch).focus();
+        }
+      }
+
+      function renderHeader() {
+        if (!state || !state.bookName) {
+          el.bookTitle.textContent = t("noBook");
+          el.bookSub.textContent = t("noBookSub");
+          return;
+        }
+        el.bookTitle.textContent = state.bookName;
+        const parts = [];
+        if (state.encoding) parts.push(state.encoding);
+        if (typeof state.progressPercent === "number") {
+          parts.push(state.progressPercent.toFixed(1) + "%");
+        }
+        if (state.totalChars) {
+          parts.push(state.totalChars.toLocaleString() + " " + t("charsUnit"));
+        }
+        if (state.sourceLabel) {
+          parts.push(state.sourceLabel);
+        }
+        el.bookSub.textContent = parts.join(" · ");
+      }
+
+      function createEmpty(text, showActions) {
+        const box = document.createElement("div");
+        box.className = "empty";
+        const p = document.createElement("div");
+        p.textContent = text;
+        box.appendChild(p);
+        if (showActions) {
+          const row = document.createElement("div");
+          row.className = "empty-actions";
+          const pick = document.createElement("button");
+          pick.type = "button";
+          pick.className = "btn";
+          pick.textContent = t("pick");
+          pick.addEventListener("click", () => send({ type: "pick_file" }));
+          const imp = document.createElement("button");
+          imp.type = "button";
+          imp.className = "btn btn-primary";
+          imp.textContent = t("importBtn");
+          imp.addEventListener("click", handleImport);
+          row.append(pick, imp);
+          box.appendChild(row);
+        }
+        return box;
+      }
+
+      function requestChapters(page, scrollToCurrent) {
+        if (!state || !state.bookId || !state.totalChapters) {
+          chapterRequestId += 1;
+          el.chapterList.textContent = "";
+          el.chapterCount.textContent = "0 " + t("chaptersUnit");
+          el.chapterPager.hidden = true;
+          el.chapterList.appendChild(createEmpty(t("emptyChapters"), true));
+          return;
+        }
+        chapterPage = Math.max(0, page);
+        chapterScrollPending = Boolean(scrollToCurrent);
+        chapterRequestId += 1;
+        const reqId = chapterRequestId;
+        el.btnChPrev.disabled = true;
+        el.btnChNext.disabled = true;
+        el.chapterList.textContent = "";
+        el.chapterList.appendChild(createEmpty(t("loadingChapters"), false));
+        send({
+          type: "list_chapters",
+          bookId: state.bookId,
+          requestId: reqId,
+          filter: el.chapterFilter.value.trim(),
+          page: chapterPage,
+          pageSize: CHAPTER_PAGE_SIZE,
+        });
+      }
+
+      function renderChaptersPage(msg) {
+        if (!state || msg.bookId !== state.bookId || msg.requestId !== chapterRequestId) {
+          return;
+        }
+        el.chapterList.textContent = "";
+        const items = Array.isArray(msg.items) ? msg.items : [];
+        el.chapterCount.textContent =
+          msg.totalFiltered + " / " + msg.totalChapters + " " + t("chaptersUnit");
+
+        if (!items.length) {
+          const showBackPager = msg.page > 0;
+          el.chapterPager.hidden = !showBackPager;
+          if (showBackPager) {
+            const effSize = Math.max(msg.pageSize || CHAPTER_PAGE_SIZE, 1);
+            const totalPages = Math.max(1, Math.ceil(msg.totalFiltered / effSize));
+            el.chapterPagerInfo.textContent = t("pageLabel")(msg.page + 1, Math.max(totalPages, msg.page + 1));
+            el.btnChPrev.disabled = false;
+            el.btnChNext.disabled = true;
+          }
+          const emptyText = msg.totalChapters === 0 ? t("emptyChapters") : t("noFilteredChapters");
+          el.chapterList.appendChild(createEmpty(emptyText, msg.totalChapters === 0));
+          return;
+        }
+
+        const frag = document.createDocumentFragment();
+        const total = Math.max(state.totalChars || 1, 1);
+        let currentNode = null;
+        const bookId = state.bookId;
+
+        items.forEach((chapter, idx) => {
+          const row = document.createElement("div");
+          row.setAttribute("role", "listitem");
+          row.className = "list-row chapter-row" + (idx >= DEFER_THRESHOLD ? " deferred" : "");
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "item-btn chapter-item";
+          const isCurrent = state.currentChapterIndex === chapter.index;
+          if (isCurrent) {
+            btn.classList.add("is-current");
+            btn.setAttribute("aria-current", "location");
+            currentNode = btn;
+          }
+
+          const title = document.createElement("span");
+          title.className = "chapter-title";
+          title.textContent = chapter.title;
+
+          const pct = Math.min(100, (chapter.offset / total) * 100);
+          const meta = document.createElement("span");
+          meta.className = "chapter-meta";
+          meta.textContent = pct.toFixed(1) + "%";
+
+          btn.append(title, meta);
+          btn.addEventListener("click", () => {
+            send({ type: "jump", bookId, offset: chapter.offset });
+          });
+          row.appendChild(btn);
+          frag.appendChild(row);
+        });
+
+        el.chapterList.appendChild(frag);
+        const showPager = msg.page > 0 || msg.hasMore;
+        el.chapterPager.hidden = !showPager;
+        if (showPager) {
+          const effSize = Math.max(msg.pageSize || CHAPTER_PAGE_SIZE, 1);
+          const totalPages = Math.max(1, Math.ceil(msg.totalFiltered / effSize));
+          const displayPages = msg.hasMore ? Math.max(totalPages, msg.page + 2) : Math.max(totalPages, msg.page + 1);
+          el.chapterPagerInfo.textContent = t("pageLabel")(msg.page + 1, displayPages);
+          el.btnChPrev.disabled = msg.page <= 0;
+          el.btnChNext.disabled = !msg.hasMore;
+        }
+
+        if (chapterScrollPending && currentNode) {
+          currentNode.scrollIntoView({ block: "center" });
+        } else {
+          el.chapterList.scrollTop = 0;
+        }
+        chapterScrollPending = false;
+      }
+
+      function renderSearchIdle() {
+        searchRequestId += 1;
+        el.searchList.textContent = "";
+        el.searchCount.textContent = "";
+        if (!state || !state.bookId) {
+          el.searchList.appendChild(createEmpty(t("emptyChapters"), true));
+          return;
+        }
+        el.searchList.appendChild(createEmpty(t("searchPrompt"), false));
+      }
+
+      function renderSearchResults(msg) {
+        if (!state || msg.bookId !== state.bookId || msg.requestId !== searchRequestId) {
+          return;
+        }
+        if (msg.query !== el.searchInput.value.trim()) {
+          return;
+        }
+        el.searchList.textContent = "";
+        const items = Array.isArray(msg.items) ? msg.items : [];
+        el.searchCount.textContent =
+          msg.totalMatches + " " + t("hitsUnit") + (msg.truncated ? t("truncatedSuffix") : "");
+
+        if (!items.length) {
+          el.searchList.appendChild(createEmpty(t("noMatches"), false));
+          return;
+        }
+
+        const frag = document.createDocumentFragment();
+        const bookId = state.bookId;
+        items.forEach((hit, idx) => {
+          const row = document.createElement("div");
+          row.setAttribute("role", "listitem");
+          row.className = "list-row hit-row" + (idx >= DEFER_THRESHOLD ? " deferred" : "");
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "item-btn hit-btn";
+
+          const head = document.createElement("div");
+          head.className = "hit-head";
+          const ch = document.createElement("span");
+          ch.className = "hit-chapter";
+          ch.textContent = hit.chapterTitle || "";
+          const pct = document.createElement("span");
+          pct.className = "chapter-meta";
+          pct.textContent = Number(hit.progressPercent || 0).toFixed(1) + "%";
+          head.append(ch, pct);
+
+          const snippet = document.createElement("div");
+          snippet.className = "hit-snippet";
+          snippet.append(document.createTextNode(hit.before || ""));
+          const mark = document.createElement("mark");
+          mark.textContent = hit.matched || "";
+          snippet.append(mark, document.createTextNode(hit.after || ""));
+
+          btn.append(head, snippet);
+          btn.addEventListener("click", () => {
+            send({ type: "jump", bookId, offset: hit.offset });
+          });
+          row.appendChild(btn);
+          frag.appendChild(row);
+        });
+
+        el.searchList.appendChild(frag);
+      }
+
+      function triggerSearch(immediate) {
+        clearTimeout(searchTimer);
+        const query = el.searchInput.value.trim();
+        searchRequestId += 1;
+        el.searchList.textContent = "";
+        if (!query || !state || !state.bookId) {
+          lastSearchQuery = "";
+          renderSearchIdle();
+          return;
+        }
+        el.searchCount.textContent = t("searching");
+        el.searchList.appendChild(createEmpty(t("searching"), false));
+        const reqId = searchRequestId;
+        const bookId = state.bookId;
+        const run = () => {
+          lastSearchQuery = query;
+          send({ type: "search", bookId, requestId: reqId, query });
+        };
+        if (immediate) {
+          run();
+        } else {
+          searchTimer = setTimeout(run, 160);
+        }
+      }
+
+      function bytesToBase64(bytes) {
+        const chunkSize = 0x8000;
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          const slice = bytes.subarray(i, i + chunkSize);
+          binary += String.fromCharCode.apply(null, slice);
+        }
+        return btoa(binary);
+      }
+
+      async function handleImport() {
+        if (!window.openidea || typeof window.openidea.openFile !== "function") {
+          send({ type: "pick_file" });
+          return;
+        }
+        try {
+          const picked = await window.openidea.openFile({
+            filters: [{ name: "Text Files", extensions: ["txt"] }],
+          });
+          if (!picked) return;
+          if (typeof picked.name !== "string" || !picked.name.trim()) {
+            showBanner(t("importFailed"), true, false);
+            return;
+          }
+          const name = picked.name.trim();
+          if (!name.toLowerCase().endsWith(".txt")) {
+            showBanner(t("onlyTxt"), true, false);
+            return;
+          }
+          let bytes;
+          if (picked.data instanceof Uint8Array) {
+            bytes = picked.data;
+          } else if (picked.data instanceof ArrayBuffer) {
+            bytes = new Uint8Array(picked.data);
+          } else {
+            showBanner(t("importFailed"), true, false);
+            return;
+          }
+          if (bytes.byteLength > MAX_BYTES) {
+            showBanner(t("tooLarge"), true, false);
+            return;
+          }
+          const base64 = bytesToBase64(bytes);
+          send({ type: "import_file", name, base64 });
+        } catch (_err) {
+          showBanner(t("importFailed"), true, false);
+        }
+      }
+
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener("click", () => {
+          selectTab(idx === 0 ? "chapters" : "search", false);
+        });
+        tab.addEventListener("keydown", (event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+            return;
+          }
+          let next = null;
+          if (event.key === "ArrowRight") next = (idx + 1) % tabs.length;
+          else if (event.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+          else if (event.key === "Home") next = 0;
+          else if (event.key === "End") next = tabs.length - 1;
+          if (next !== null) {
+            event.preventDefault();
+            selectTab(next === 0 ? "chapters" : "search", true);
+          }
+        });
+      });
+
+      el.chapterFilter.addEventListener("input", () => {
+        clearTimeout(chapterFilterTimer);
+        chapterFilterTimer = setTimeout(() => {
+          requestChapters(0, false);
+        }, 120);
+      });
+
+      el.btnChPrev.addEventListener("click", () => {
+        if (chapterPage > 0) requestChapters(chapterPage - 1, false);
+      });
+      el.btnChNext.addEventListener("click", () => {
+        requestChapters(chapterPage + 1, false);
+      });
+
+      el.searchInput.addEventListener("input", () => triggerSearch(false));
+      el.searchInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          triggerSearch(true);
+        }
+      });
+
+      el.btnPick.addEventListener("click", () => send({ type: "pick_file" }));
+      el.btnImport.addEventListener("click", handleImport);
+      el.btnSettings.addEventListener("click", () => send({ type: "open_settings" }));
+      el.btnPermissions.addEventListener("click", () => send({ type: "open_permissions" }));
+
+      if (window.openidea && typeof window.openidea.onMessage === "function") {
+        window.openidea.onMessage((raw) => {
+          let msg;
+          try {
+            msg = typeof raw === "string" ? JSON.parse(raw) : raw;
+          } catch (_err) {
+            return;
+          }
+          if (!msg || typeof msg !== "object") return;
+          if (msg.type === "state") {
+            const prevBookId = state ? state.bookId : null;
+            const firstLoad = state === null;
+            state = msg;
+            applyLocale(msg.locale);
+            renderHeader();
+            showBanner(msg.error || "", Boolean(msg.error), Boolean(msg.permissionDenied));
+            if (firstLoad || msg.initialTab) {
+              selectTab(msg.initialTab || activeTab, false);
+            }
+            const bookChanged = prevBookId !== msg.bookId;
+            if (bookChanged) {
+              el.chapterFilter.value = "";
+            }
+            const initialChapterPage =
+              !el.chapterFilter.value.trim() && typeof msg.currentChapterIndex === "number"
+                ? Math.floor(msg.currentChapterIndex / CHAPTER_PAGE_SIZE)
+                : 0;
+            requestChapters(initialChapterPage, true);
+            if (bookChanged) {
+              searchRequestId += 1;
+              if (lastSearchQuery && msg.bookId) {
+                triggerSearch(true);
+              } else {
+                lastSearchQuery = "";
+                el.searchInput.value = "";
+                renderSearchIdle();
+              }
+            } else if (!lastSearchQuery) {
+              renderSearchIdle();
+            }
+          } else if (msg.type === "chapters_page") {
+            renderChaptersPage(msg);
+          } else if (msg.type === "search_results") {
+            renderSearchResults(msg);
+          } else if (msg.type === "jump_ack") {
+            if (state && msg.bookId === state.bookId) {
+              closeDialog();
+            }
+          } else if (msg.type === "notice") {
+            showBanner(msg.message || "", msg.level === "error", false);
+            if (msg.level === "error" && el.searchCount.textContent === t("searching")) {
+              el.searchCount.textContent = "";
+              el.searchList.textContent = "";
+              el.searchList.appendChild(createEmpty(msg.message || t("noMatches"), false));
+            }
+          }
+        });
+      }
+
+      applyLocale(navigator.language);
+      send({ type: "ready" });
+    })();
+  </script>
+</body>
+</html>

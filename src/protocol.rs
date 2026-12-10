@@ -1,0 +1,119 @@
+use serde::{Deserialize, Serialize};
+
+pub const DIALOG_ID: &str = "reader-dialog";
+pub const STATUS_CONTENT_ID: &str = "content";
+pub const STATUS_PROGRESS_ID: &str = "progress";
+pub const MAX_STATUS_BYTES: usize = 128;
+pub const MAX_BOOK_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_SEARCH_RESULTS: usize = 200;
+pub const DEFAULT_CHAPTER_PAGE_SIZE: usize = 200;
+pub const MAX_CHAPTER_PAGE_SIZE: usize = 200;
+pub const MAX_CHAPTER_PAGE_BYTES: usize = 512 * 1024;
+
+/// Messages sent from `web/index.html` to the Rust plugin via `openidea.postMessage`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WebToPlugin {
+    Ready,
+    #[serde(rename_all = "camelCase")]
+    ListChapters {
+        book_id: String,
+        request_id: u64,
+        filter: String,
+        page: usize,
+        page_size: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Jump {
+        book_id: String,
+        offset: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Search {
+        book_id: String,
+        request_id: u64,
+        query: String,
+    },
+    ImportFile {
+        name: String,
+        base64: String,
+    },
+    PickFile,
+    OpenSettings,
+    OpenPermissions,
+}
+
+/// A chapter entry rendered in the dialog's chapter list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterDto {
+    pub index: usize,
+    pub title: String,
+    pub offset: usize,
+    pub is_virtual: bool,
+}
+
+/// A single full-text search hit returned to the dialog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHitDto {
+    pub offset: usize,
+    pub chapter_title: String,
+    pub before: String,
+    pub matched: String,
+    pub after: String,
+    pub progress_percent: f64,
+}
+
+/// Messages sent from the Rust plugin to `web/index.html` via `host::post_view_message`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PluginToWeb {
+    #[serde(rename_all = "camelCase")]
+    State {
+        initial_tab: String,
+        locale: String,
+        book_id: Option<String>,
+        book_name: Option<String>,
+        source_label: Option<String>,
+        encoding: Option<String>,
+        total_chars: usize,
+        current_offset: usize,
+        progress_percent: f64,
+        total_chapters: usize,
+        current_chapter_index: Option<usize>,
+        error: Option<String>,
+        permission_denied: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    ChaptersPage {
+        book_id: String,
+        request_id: u64,
+        filter: String,
+        page: usize,
+        page_size: usize,
+        total_filtered: usize,
+        total_chapters: usize,
+        has_more: bool,
+        items: Vec<ChapterDto>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SearchResults {
+        book_id: String,
+        request_id: u64,
+        query: String,
+        total_matches: usize,
+        truncated: bool,
+        items: Vec<SearchHitDto>,
+    },
+    #[serde(rename_all = "camelCase")]
+    JumpAck {
+        book_id: String,
+        offset: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    Notice {
+        level: String,
+        message: String,
+    },
+}

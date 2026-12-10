@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "filePath": {
+      "type": "string",
+      "title": "Local TXT file path",
+      "description": "Path to a local .txt novel (supports ~/ paths; max 16 MiB). For files outside your home folder, import them in the Chapters/Search dialog.",
+      "group": "Book",
+      "default": ""
+    },
+    "encoding": {
+      "type": "string",
+      "title": "Text encoding",
+      "description": "Auto-detects UTF-8, UTF-16 LE/BE, GB18030/GBK, and Big5. Pick a specific encoding to override auto-detection.",
+      "group": "Book",
+      "enum": ["auto", "utf-8", "gb18030", "big5", "utf-16le", "utf-16be"],
+      "default": "auto"
+    },
+    "charsPerPage": {
+      "type": "integer",
+      "title": "Characters per page",
+      "description": "Target characters shown in the status bar per page (10-40, automatically clamped to OpenIDEA's 128-byte UTF-8 status bar limit).",
+      "group": "Display",
+      "default": 30
+    },
+    "chapterPattern": {
+      "type": "string",
+      "title": "Custom chapter regex",
+      "description": "Optional regex to detect chapter headings (leave empty to use built-in Chinese/English chapter rules; falls back to fixed-size sections when no heading matches).",
+      "group": "Navigation",
+      "default": ""
+    },
+    "keymapHint": {
+      "type": "string",
+      "title": "Custom shortcuts",
+      "description": "OpenIDEA manages custom shortcuts in Settings › Keymap › Fish Reader. Defaults: Next Page (Ctrl+Alt+Right), Previous Page (Ctrl+Alt+Left), Toggle Visibility (Ctrl+Alt+H).",
+      "group": "Shortcuts",
+      "default": "Configure in Settings › Keymap › Fish Reader"
+    }
+  }
+}

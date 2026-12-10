@@ -1,0 +1,92 @@
+id = "lizhian.fish-reader"
+name = "Fish Reader"
+version = "0.1.0"
+description = "Read local .txt novels discreetly in the OpenIDEA status bar, with chapter navigation, full-text search, automatic encoding detection, and a boss-key toggle."
+license = "MIT"
+categories = ["tools"]
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+activation = ["on-startup-finished", "on-event:settings-changed"]
+
+[capabilities]
+required = ["storage", "events"]
+optional = ["fs.read:~/"]
+
+[capabilities.reasons]
+storage = "Persists your reading position per book, active book source, and stealth visibility state."
+events = "Reloads the active book and status bar immediately when plugin settings change."
+"fs.read:~/" = "Reads local .txt novels located under your home directory. Without it, you can still import a .txt file from the Fish Reader dialog."
+
+[[contributes.commands]]
+id = "next-page"
+title = "Next Page"
+category = "Fish Reader"
+
+[[contributes.commands]]
+id = "prev-page"
+title = "Previous Page"
+category = "Fish Reader"
+
+[[contributes.commands]]
+id = "toggle-visible"
+title = "Toggle Visibility"
+category = "Fish Reader"
+
+[[contributes.commands]]
+id = "open-chapters"
+title = "Browse Chapters"
+category = "Fish Reader"
+
+[[contributes.commands]]
+id = "open-search"
+title = "Search Book"
+category = "Fish Reader"
+
+[[contributes.commands]]
+id = "pick-file"
+title = "Choose Local TXT File"
+category = "Fish Reader"
+
+[[contributes.commands]]
+id = "open-settings"
+title = "Open Settings"
+category = "Fish Reader"
+
+[[contributes.keymaps]]
+command = "next-page"
+key = "Ctrl+Alt+Right"
+
+[[contributes.keymaps]]
+command = "prev-page"
+key = "Ctrl+Alt+Left"
+
+[[contributes.keymaps]]
+command = "toggle-visible"
+key = "Ctrl+Alt+H"
+
+[contributes.settings]
+title = "Fish Reader"
+
+[[contributes.settings.pages]]
+id = "general"
+title = "General"
+schema = "settings.json"
+
+[[contributes.settings.pages.actions]]
+title = "Choose Local TXT File"
+command = "pick-file"
+
+[[contributes.settings.pages.actions]]
+title = "Browse Chapters & Jump"
+command = "open-chapters"
+
+[[contributes.settings.pages.actions]]
+title = "Search Text & Jump"
+command = "open-search"
+
+[[contributes.dialogs]]
+id = "reader-dialog"
+title = "Fish Reader"
+web = "web/index.html"
+width = 680
+height = 520
