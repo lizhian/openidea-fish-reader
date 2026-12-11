@@ -6,6 +6,8 @@
   "Reads local .txt novels located under your home directory. Without it, you can still import a .txt file from the Fish Reader dialog.": "读取用户主目录下的本地 .txt 小说文件；拒绝后仍可在弹窗中导入 .txt 文件阅读。",
   "Next Page": "下一页",
   "Previous Page": "上一页",
+  "Content": "正文",
+  "Progress": "进度",
   "Toggle Welcome Text": "切换欢迎语",
   "Toggle Display Area": "切换显示区域",
   "Move Floating Bar Position": "移动悬浮条位置",

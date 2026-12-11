@@ -14,8 +14,8 @@ use protocol::{
     DOUBLE_CLICK_WINDOW_MS, MAX_BOOK_BYTES, MAX_CHAPTER_PAGE_BYTES, MAX_CHAPTER_PAGE_SIZE,
     MAX_OVERLAY_OPACITY, MAX_RECENT_BOOKS, MAX_STATUS_BYTES, MIN_OVERLAY_OPACITY, OVERLAY_ANCHORS,
     OVERLAY_CONTEXT_KEY, OVERLAY_ID, OverlayToPlugin, PluginToOverlay, PluginToWeb,
-    STATUS_CONTENT_ID, STATUS_NEXT_ID, STATUS_PREV_ID, STATUS_PROGRESS_ID, WebToPlugin,
-    is_valid_overlay_anchor,
+    STATUS_CLICK_TIMER_MS, STATUS_CONTENT_ID, STATUS_NEXT_ID, STATUS_PREV_ID, STATUS_PROGRESS_ID,
+    WebToPlugin, is_valid_overlay_anchor,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -202,7 +202,9 @@ struct DisplayConfig {
     opacity: f64,
 }
 
-fn hidden_window_item() -> StatusItem {
+// Empty text with no icon makes OpenIDEA hide the button while still shadowing the declared
+// `[[contributes.statusBar]]` fallback (which exists only to name items in the status bar menu).
+fn hidden_status_item() -> StatusItem {
     StatusItem {
         text: String::new(),
         tooltip: None,
@@ -497,7 +499,7 @@ impl FishReader {
         let timer_id = if self.saved.visible {
             self.click_timer_seq = self.click_timer_seq.wrapping_add(1);
             let id = format!("{CONTENT_CLICK_TIMER_ID}-{}", self.click_timer_seq);
-            if host::schedule(&id, DOUBLE_CLICK_WINDOW_MS as u32).is_err() {
+            if host::schedule(&id, STATUS_CLICK_TIMER_MS).is_err() {
                 return self.page(true, ctx);
             }
             Some(id)
@@ -627,7 +629,7 @@ impl FishReader {
 
     fn apply_window_status(&self, area: DisplayArea) -> Result<(), Error> {
         if area.is_overlay() {
-            let hidden = hidden_window_item();
+            let hidden = hidden_status_item();
             for id in READING_STATUS_IDS {
                 host::set_window_status_item(id, &hidden)?;
             }
@@ -656,10 +658,11 @@ impl FishReader {
     }
 
     fn refresh_global_status(&self) {
+        let hidden = hidden_status_item();
         for (id, item) in self.reading_status_items() {
             match item {
                 Some(item) => host::set_status_item(id, &item),
-                None => host::remove_status_item(id),
+                None => host::set_status_item(id, &hidden),
             }
         }
         self.refresh_global_progress();
@@ -779,7 +782,7 @@ impl FishReader {
 
     fn refresh_global_progress(&self) {
         let Some((progress, menu)) = self.progress_status(DisplayArea::StatusBar) else {
-            host::remove_status_item(STATUS_PROGRESS_ID);
+            host::set_status_item(STATUS_PROGRESS_ID, &hidden_status_item());
             return;
         };
         if let Err(error) = host::set_status_item_menu(STATUS_PROGRESS_ID, &progress, &menu) {
@@ -1611,26 +1614,26 @@ mod tests {
     }
 
     fn assert_welcome_mode(host: &MockHost, text: &str) {
-        assert_eq!(host.status_items().len(), 1);
+        let items = host.status_items();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[STATUS_PREV_ID], hidden_status_item());
         assert_eq!(
-            content(host),
+            items[STATUS_CONTENT_ID],
             StatusItem {
                 text: text.into(),
                 tooltip: None,
                 command: Some("content-click".into()),
             }
         );
+        assert_eq!(items[STATUS_NEXT_ID], hidden_status_item());
+        assert_eq!(items[STATUS_PROGRESS_ID], hidden_status_item());
+        assert!(host.status_menu(STATUS_PROGRESS_ID).is_empty());
     }
 
     fn assert_overlay_status_items_hidden(host: &MockHost) {
         let items = host.status_items();
         for id in READING_STATUS_IDS {
-            assert!(
-                items.get(id).is_none_or(|item| item.text.is_empty()
-                    && item.tooltip.is_none()
-                    && item.command.is_none()),
-                "{id}"
-            );
+            assert_eq!(items.get(id), Some(&hidden_status_item()), "{id}");
         }
     }
 
@@ -2097,7 +2100,7 @@ mod tests {
         settings_changed(&host, &mut reader);
         assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
         for id in READING_STATUS_IDS {
-            assert_eq!(host.status_items()[id], hidden_window_item());
+            assert_eq!(host.status_items()[id], hidden_status_item());
         }
 
         command(&host, &mut reader, "next-page");
@@ -2247,7 +2250,8 @@ mod tests {
         welcome["welcomeMode"] = json!(true);
         assert_eq!(last_overlay_state(&host), welcome);
         assert_overlay_status_items_hidden(&host);
-        assert!(!host.status_items().contains_key(STATUS_PROGRESS_ID));
+        assert_eq!(host.status_items()[STATUS_PROGRESS_ID], hidden_status_item());
+        assert!(host.status_menu(STATUS_PROGRESS_ID).is_empty());
 
         let count = host.view_messages().len();
         for message in [OverlayToPlugin::PrevPage, OverlayToPlugin::NextPage] {
@@ -2299,7 +2303,8 @@ mod tests {
         let new_revision = state["revision"].as_u64().unwrap();
         assert!(new_revision > old_revision);
         assert_eq!(state["anchor"], "top-center");
-        assert!(!host.status_items().contains_key(STATUS_PROGRESS_ID));
+        assert_eq!(host.status_items()[STATUS_PROGRESS_ID], hidden_status_item());
+        assert!(host.status_menu(STATUS_PROGRESS_ID).is_empty());
 
         host.set_project_root(Some("/project-b"));
         setting(&host, "displayArea", "overlay");
@@ -2387,8 +2392,15 @@ mod tests {
         let items = host.status_items();
         assert_eq!(
             items.keys().map(String::as_str).collect::<Vec<_>>(),
-            [STATUS_CONTENT_ID, STATUS_PROGRESS_ID]
+            [
+                STATUS_PREV_ID,
+                STATUS_CONTENT_ID,
+                STATUS_NEXT_ID,
+                STATUS_PROGRESS_ID
+            ]
         );
+        assert_eq!(items[STATUS_PREV_ID], hidden_status_item());
+        assert_eq!(items[STATUS_NEXT_ID], hidden_status_item());
         assert_eq!(content(&host).text, DEFAULT_WELCOME_TEXT);
         assert_eq!(content(&host).tooltip, None);
         assert_eq!(content(&host).command.as_deref(), Some("content-click"));
@@ -2440,7 +2452,9 @@ mod tests {
         assert_eq!(host.status_items()[STATUS_PROGRESS_ID].text, "选择 TXT");
         pick(&host, &mut reader, FIRST);
         assert_eq!(reader.book.as_ref().unwrap().total_chars, 0);
-        assert_eq!(host.status_items().len(), 2);
+        assert_eq!(host.status_items().len(), 4);
+        assert_eq!(host.status_items()[STATUS_PREV_ID], hidden_status_item());
+        assert_eq!(host.status_items()[STATUS_NEXT_ID], hidden_status_item());
         assert_eq!(host.status_items()[STATUS_PROGRESS_ID].text, "选择 TXT");
         command(&host, &mut reader, "content-click");
         assert_eq!(host.revealed_views(), [DIALOG_ID, DIALOG_ID]);
@@ -2517,7 +2531,24 @@ mod tests {
 
     #[test]
     fn welcome_mode_displays_only_the_welcome_text_and_survives_reactivation() {
-        assert!(!include_str!("../plugin.toml").contains("[[contributes.statusBar]]"));
+        // Declared statusBar entries give OpenIDEA's status-bar menu distinct names, so they
+        // must omit `icon` (otherwise empty runtime `text` cannot hide them in Welcome Mode).
+        let manifest = include_str!("../plugin.toml");
+        for id in [
+            STATUS_PREV_ID,
+            STATUS_CONTENT_ID,
+            STATUS_NEXT_ID,
+            STATUS_PROGRESS_ID,
+        ] {
+            assert!(manifest.contains(&format!("id = \"{id}\"")), "{id}");
+        }
+        assert!(
+            !manifest
+                .split("[[contributes.statusBar]]")
+                .skip(1)
+                .any(|block| block.contains("icon =")),
+            "statusBar declarations must not set icon"
+        );
         let host = test_host();
         host.add_external_file(FIRST, &ALPHABET.repeat(4));
         setting(&host, "welcomeText", " \tBuilding... \n");
@@ -2570,7 +2601,7 @@ mod tests {
             .as_ref()
             .and_then(|pending| pending.timer_id.clone())
             .unwrap();
-        assert_eq!(host.timers()[&first_timer_id], 400);
+        assert_eq!(host.timers()[&first_timer_id], STATUS_CLICK_TIMER_MS);
 
         let window = Duration::from_millis(DOUBLE_CLICK_WINDOW_MS);
         let second_click = reader.pending_content_click.as_ref().unwrap().at + window;
@@ -2703,7 +2734,7 @@ mod tests {
         let mut reader = activate(&host);
         pick(&host, &mut reader, FIRST);
         for id in 0..16 {
-            host::schedule(&id.to_string(), 400).unwrap();
+            host::schedule(&id.to_string(), STATUS_CLICK_TIMER_MS).unwrap();
         }
 
         command(&host, &mut reader, "content-click");

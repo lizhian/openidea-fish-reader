@@ -101,3 +101,31 @@ height = 40
 anchor = "top-center"
 when = "plugin.lizhian.fish-reader.overlay"
 interactive = true
+
+[[contributes.statusBar]]
+id = "reader-1-prev"
+text = " "
+tooltip = "Previous Page"
+align = "right"
+priority = 2
+
+[[contributes.statusBar]]
+id = "reader-2-content"
+text = " "
+tooltip = "Content"
+align = "right"
+priority = 2
+
+[[contributes.statusBar]]
+id = "reader-3-next"
+text = " "
+tooltip = "Next Page"
+align = "right"
+priority = 2
+
+[[contributes.statusBar]]
+id = "reader-4-progress"
+text = " "
+tooltip = "Progress"
+align = "right"
+priority = 2

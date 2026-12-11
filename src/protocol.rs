@@ -26,7 +26,9 @@ pub const DEFAULT_OVERLAY_OPACITY: f64 = 0.85;
 pub const MIN_OVERLAY_OPACITY: f64 = 0.1;
 pub const MAX_OVERLAY_OPACITY: f64 = 1.0;
 pub const MAX_RECENT_BOOKS: usize = 3;
-pub const DOUBLE_CLICK_WINDOW_MS: u64 = 400;
+pub const DOUBLE_CLICK_WINDOW_MS: u64 = 200;
+// OpenIDEA `host::schedule` enforces a 250 ms minimum timer delay.
+pub const STATUS_CLICK_TIMER_MS: u32 = 250;
 pub const MAX_STATUS_BYTES: usize = 128;
 pub const MAX_BOOK_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SEARCH_RESULTS: usize = 200;
