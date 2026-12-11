@@ -22,8 +22,8 @@
         height: 100%;
         background: transparent;
         overflow: hidden;
-        user-select: none;
         -webkit-user-select: none;
+        user-select: none;
       }
 
       body {
@@ -41,6 +41,12 @@
         justify-content: center;
         max-width: 100%;
         min-block-size: 28px;
+        touch-action: none;
+      }
+
+      .strip.dragging,
+      .strip.dragging button {
+        cursor: grabbing;
       }
 
       button {
@@ -54,6 +60,9 @@
         font: inherit;
         line-height: inherit;
         cursor: default;
+        touch-action: none;
+        -webkit-user-select: none;
+        user-select: none;
       }
 
       button:hover,
@@ -90,6 +99,18 @@
         text-overflow: ellipsis;
       }
 
+      .visually-hidden {
+        position: absolute !important;
+        clip-path: inset(50%) !important;
+        overflow: hidden !important;
+        width: 1px !important;
+        height: 1px !important;
+        margin: -1px !important;
+        padding: 0 !important;
+        border: 0 !important;
+        white-space: nowrap !important;
+      }
+
       @media (forced-colors: active) {
         button,
         button:hover,
@@ -105,19 +126,52 @@
       <button id="btn-prev" class="zone" type="button" aria-label="Previous page" hidden></button>
       <button id="btn-content" class="content" type="button"></button>
       <button id="btn-next" class="zone" type="button" aria-label="Next page" hidden></button>
+      <div id="live-status" class="visually-hidden" aria-live="polite"></div>
     </main>
     <script>
       (() => {
         const HEX6 = /^#[0-9a-f]{6}$/i;
         const DOUBLE_CLICK_WINDOW_MS = 400;
         const SYNC_INTERVAL_MS = 750;
+        const DRAG_THRESHOLD_PX = 8;
+        const DRAG_STEP_X_1 = 80;
+        const DRAG_STEP_X_2 = 260;
+        const DRAG_STEP_Y_1 = 60;
+        const DRAG_STEP_Y_2 = 220;
         const OVERLAY_HEIGHT = 40;
         const MIN_OVERLAY_WIDTH = 80;
         const MAX_OVERLAY_WIDTH = 800;
 
+        const ROWS = ["top", "middle", "bottom"];
+        const COLS = ["left", "center", "right"];
+        const ANCHOR_LABELS_EN = {
+          "top-left": "top left",
+          "top-center": "top center",
+          "top-right": "top right",
+          "middle-left": "middle left",
+          center: "center",
+          "middle-right": "middle right",
+          "bottom-left": "bottom left",
+          "bottom-center": "bottom center",
+          "bottom-right": "bottom right",
+        };
+        const ANCHOR_LABELS_ZH = {
+          "top-left": "左上",
+          "top-center": "中上",
+          "top-right": "右上",
+          "middle-left": "左中",
+          center: "正中",
+          "middle-right": "右中",
+          "bottom-left": "左下",
+          "bottom-center": "中下",
+          "bottom-right": "右下",
+        };
+
+        const strip = document.getElementById("strip");
         const prevBtn = document.getElementById("btn-prev");
         const contentBtn = document.getElementById("btn-content");
         const nextBtn = document.getElementById("btn-next");
+        const liveStatus = document.getElementById("live-status");
 
         const state = {
           revision: 0,
@@ -136,6 +190,48 @@
         let hasReceivedState = false;
         let lastAnchor = null;
         let lastWidth = null;
+        let drag = null;
+        let deferredServerState = null;
+        let suppressNextClick = false;
+        let suppressClearTimer = null;
+        let liveClearTimer = null;
+
+        function isValidAnchor(value) {
+          return typeof value === "string" && Object.prototype.hasOwnProperty.call(ANCHOR_LABELS_EN, value);
+        }
+
+        function anchorToGrid(anchor) {
+          if (anchor === "center") return [1, 1];
+          const [v, h] = anchor.split("-");
+          const row = ROWS.indexOf(v);
+          const col = COLS.indexOf(h);
+          return [row >= 0 ? row : 0, col >= 0 ? col : 1];
+        }
+
+        function gridToAnchor(row, col) {
+          const r = Math.max(0, Math.min(2, row));
+          const c = Math.max(0, Math.min(2, col));
+          return r === 1 && c === 1 ? "center" : `${ROWS[r]}-${COLS[c]}`;
+        }
+
+        function stepDelta(delta, step1, step2) {
+          if (delta >= step2) return 2;
+          if (delta >= step1) return 1;
+          if (delta <= -step2) return -2;
+          if (delta <= -step1) return -1;
+          return 0;
+        }
+
+        function announcePosition(anchor) {
+          const zh = state.locale === "zh";
+          const label = (zh ? ANCHOR_LABELS_ZH : ANCHOR_LABELS_EN)[anchor] || anchor;
+          liveStatus.textContent = zh ? `悬浮条已移至${label}` : `Floating bar moved to ${label}`;
+          if (liveClearTimer !== null) clearTimeout(liveClearTimer);
+          liveClearTimer = setTimeout(() => {
+            liveStatus.textContent = "";
+            liveClearTimer = null;
+          }, 1000);
+        }
 
         function clearClickState() {
           if (clickTimer !== null) {
@@ -172,6 +268,64 @@
             });
         }
 
+        function applyAnchor(nextAnchor, persist) {
+          if (!isValidAnchor(nextAnchor) || nextAnchor === state.anchor) {
+            return false;
+          }
+          state.anchor = nextAnchor;
+          syncPlacement();
+          announcePosition(nextAnchor);
+          if (persist) {
+            send({ type: "set_anchor", anchor: nextAnchor });
+          }
+          return true;
+        }
+
+        function clearSuppressedClick() {
+          suppressNextClick = false;
+          if (suppressClearTimer !== null) {
+            clearTimeout(suppressClearTimer);
+            suppressClearTimer = null;
+          }
+        }
+
+        function finishDrag(persist) {
+          if (!drag) return;
+          const finished = drag;
+          drag = null;
+          strip.classList.remove("dragging");
+          if (finished.captureTarget && typeof finished.captureTarget.releasePointerCapture === "function") {
+            try {
+              if (finished.captureTarget.hasPointerCapture(finished.pointerId)) {
+                finished.captureTarget.releasePointerCapture(finished.pointerId);
+              }
+            } catch {
+              // Capture may already have been released by the browser.
+            }
+          }
+          const deferred = deferredServerState;
+          deferredServerState = null;
+          if (finished.moved) {
+            suppressNextClick = true;
+            if (suppressClearTimer !== null) clearTimeout(suppressClearTimer);
+            suppressClearTimer = setTimeout(() => {
+              suppressNextClick = false;
+              suppressClearTimer = null;
+            }, 50);
+            if (persist && finished.currentAnchor !== finished.initialAnchor) {
+              send({ type: "set_anchor", anchor: finished.currentAnchor });
+              return;
+            }
+          }
+          if (deferred) {
+            state.revision = deferred.revision;
+            if (deferred.anchor !== state.anchor) {
+              state.anchor = deferred.anchor;
+              syncPlacement();
+            }
+          }
+        }
+
         function render() {
           const zh = state.locale === "zh";
           document.documentElement.lang = zh ? "zh-CN" : "en";
@@ -193,21 +347,103 @@
           requestAnimationFrame(syncPlacement);
         }
 
-        // Prevent mouse/pointer clicks anywhere inside the overlay (including transparent margins)
+        // Prevent mouse/pointer presses anywhere inside the overlay (including transparent margins)
         // from stealing focus from the active editor while keeping `click` delivery intact.
         document.addEventListener("mousedown", (event) => {
           event.preventDefault();
         });
+
         document.addEventListener("pointerdown", (event) => {
           event.preventDefault();
+          clearSuppressedClick();
+          if (event.button !== 0 || drag) return;
+          const captureTarget =
+            event.target instanceof Element && typeof event.target.setPointerCapture === "function"
+              ? event.target
+              : strip;
+          const [startRow, startCol] = anchorToGrid(state.anchor);
+          drag = {
+            pointerId: event.pointerId,
+            captureTarget,
+            startX: event.screenX,
+            startY: event.screenY,
+            startRow,
+            startCol,
+            initialAnchor: state.anchor,
+            currentAnchor: state.anchor,
+            moved: false,
+          };
+          try {
+            captureTarget.setPointerCapture(event.pointerId);
+          } catch {
+            // Fall back to document listeners if capture is unavailable.
+          }
         });
 
-        prevBtn.addEventListener("click", () => {
+        document.addEventListener("pointermove", (event) => {
+          if (!drag || event.pointerId !== drag.pointerId) return;
+          const dx = event.screenX - drag.startX;
+          const dy = event.screenY - drag.startY;
+          if (!drag.moved) {
+            if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+            drag.moved = true;
+            clearClickState();
+            strip.classList.add("dragging");
+          }
+          const nextRow = drag.startRow + stepDelta(dy, DRAG_STEP_Y_1, DRAG_STEP_Y_2);
+          const nextCol = drag.startCol + stepDelta(dx, DRAG_STEP_X_1, DRAG_STEP_X_2);
+          const nextAnchor = gridToAnchor(nextRow, nextCol);
+          if (nextAnchor !== drag.currentAnchor) {
+            drag.currentAnchor = nextAnchor;
+            applyAnchor(nextAnchor, false);
+          }
+        });
+
+        document.addEventListener("pointerup", (event) => {
+          if (!drag || event.pointerId !== drag.pointerId) return;
+          finishDrag(true);
+        });
+
+        document.addEventListener("pointercancel", (event) => {
+          if (!drag || event.pointerId !== drag.pointerId) return;
+          finishDrag(true);
+        });
+
+        document.addEventListener("lostpointercapture", (event) => {
+          if (!drag || event.pointerId !== drag.pointerId) return;
+          finishDrag(true);
+        });
+
+        // Keyboard fallback: unmodified arrow keys move across the same 9-anchor grid when focused.
+        contentBtn.addEventListener("keydown", (event) => {
+          if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          const delta = {
+            ArrowUp: [-1, 0],
+            ArrowDown: [1, 0],
+            ArrowLeft: [0, -1],
+            ArrowRight: [0, 1],
+          }[event.key];
+          if (!delta) return;
+          event.preventDefault();
+          const [row, col] = anchorToGrid(state.anchor);
+          applyAnchor(gridToAnchor(row + delta[0], col + delta[1]), true);
+        });
+
+        function consumeSuppressedClick(event) {
+          if (event && event.detail === 0) return false;
+          if (!suppressNextClick) return false;
+          clearSuppressedClick();
+          return true;
+        }
+
+        prevBtn.addEventListener("click", (event) => {
+          if (consumeSuppressedClick(event)) return;
           clearClickState();
           send({ type: "prev_page" });
         });
 
-        nextBtn.addEventListener("click", () => {
+        nextBtn.addEventListener("click", (event) => {
+          if (consumeSuppressedClick(event)) return;
           clearClickState();
           send({ type: "next_page" });
         });
@@ -215,6 +451,7 @@
         // One unified timing rule decides single-click vs double-click so a recognized double-click
         // can never turn the page before entering Welcome Mode.
         contentBtn.addEventListener("click", (event) => {
+          if (consumeSuppressedClick(event)) return;
           const now = performance.now();
           if (!state.hasBook) {
             clearClickState();
@@ -248,6 +485,7 @@
         });
 
         function requestSync() {
+          if (drag) return;
           send({ type: "sync", revision: state.revision });
         }
 
@@ -272,10 +510,7 @@
             }
             const nextRevision = typeof msg.revision === "number" ? msg.revision : state.revision;
             const nextLocale = typeof msg.locale === "string" ? msg.locale : state.locale;
-            const nextAnchor =
-              msg.anchor === "top-center" || msg.anchor === "bottom-center"
-                ? msg.anchor
-                : state.anchor;
+            const nextAnchor = isValidAnchor(msg.anchor) ? msg.anchor : state.anchor;
             const nextText = typeof msg.text === "string" ? msg.text : state.text;
             const nextHasBook = Boolean(msg.hasBook);
             const nextWelcomeMode = Boolean(msg.welcomeMode);
@@ -297,9 +532,16 @@
             }
             hasReceivedState = true;
             clearClickState();
-            state.revision = nextRevision;
+            if (drag) {
+              // Defer both revision and anchor from pointer-down through release so an update
+              // arriving before the 8 px drag threshold still reconciles when the drag finishes.
+              deferredServerState = { revision: nextRevision, anchor: nextAnchor };
+            } else {
+              deferredServerState = null;
+              state.revision = nextRevision;
+              state.anchor = nextAnchor;
+            }
             state.locale = nextLocale;
-            state.anchor = nextAnchor;
             state.text = nextText;
             state.hasBook = nextHasBook;
             state.welcomeMode = nextWelcomeMode;

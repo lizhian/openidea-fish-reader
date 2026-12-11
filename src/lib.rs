@@ -5,16 +5,17 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use book::{Book, BookError, chars_per_page, validate_name, validate_size};
 use openidea_plugin::{
     Context, Error, Event, EventKind, FileDialog, FileFilter, Invocation, LogLevel,
-    NotificationLevel, Plugin, StatusItem, StatusMenuEntry, host, register_plugin,
+    NotificationLevel, PickItem, Plugin, StatusItem, StatusMenuEntry, host, register_plugin,
     views::{Body, View, ViewEvent, Viewport, Views},
 };
 use protocol::{
-    BLANK_ZONE_TEXT, ChapterDto, DEFAULT_CHAPTER_PAGE_SIZE, DEFAULT_OVERLAY_COLOR,
-    DEFAULT_OVERLAY_OPACITY, DEFAULT_WELCOME_TEXT, DIALOG_ID, DOUBLE_CLICK_WINDOW_MS,
-    MAX_BOOK_BYTES, MAX_CHAPTER_PAGE_BYTES, MAX_CHAPTER_PAGE_SIZE, MAX_OVERLAY_OPACITY,
-    MAX_RECENT_BOOKS, MAX_STATUS_BYTES, MIN_OVERLAY_OPACITY, OVERLAY_CONTEXT_KEY, OVERLAY_ID,
-    OverlayToPlugin, PluginToOverlay, PluginToWeb, STATUS_CONTENT_ID, STATUS_NEXT_ID,
-    STATUS_PREV_ID, STATUS_PROGRESS_ID, WebToPlugin,
+    BLANK_ZONE_TEXT, ChapterDto, DEFAULT_CHAPTER_PAGE_SIZE, DEFAULT_OVERLAY_ANCHOR,
+    DEFAULT_OVERLAY_COLOR, DEFAULT_OVERLAY_OPACITY, DEFAULT_WELCOME_TEXT, DIALOG_ID,
+    DOUBLE_CLICK_WINDOW_MS, MAX_BOOK_BYTES, MAX_CHAPTER_PAGE_BYTES, MAX_CHAPTER_PAGE_SIZE,
+    MAX_OVERLAY_OPACITY, MAX_RECENT_BOOKS, MAX_STATUS_BYTES, MIN_OVERLAY_OPACITY, OVERLAY_ANCHORS,
+    OVERLAY_CONTEXT_KEY, OVERLAY_ID, OverlayToPlugin, PluginToOverlay, PluginToWeb,
+    STATUS_CONTENT_ID, STATUS_NEXT_ID, STATUS_PREV_ID, STATUS_PROGRESS_ID, WebToPlugin,
+    is_valid_overlay_anchor,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const STATE_KEY: &str = "reader-state";
+const GLOBAL_SCOPE: &str = "global";
 const CONTENT_CLICK_TIMER_ID: &str = "content-click-flip";
 const READING_STATUS_IDS: [&str; 3] = [STATUS_PREV_ID, STATUS_CONTENT_ID, STATUS_NEXT_ID];
 
@@ -125,6 +127,14 @@ struct SavedState {
     visible: bool,
     #[serde(default)]
     recent: Vec<RecentBook>,
+    #[serde(default)]
+    display_area_overrides: HashMap<String, DisplayArea>,
+    #[serde(default)]
+    display_area_baselines: HashMap<String, String>,
+    #[serde(default)]
+    default_display_area_override: Option<DisplayArea>,
+    #[serde(default)]
+    overlay_anchor: Option<String>,
 }
 
 impl Default for SavedState {
@@ -134,6 +144,10 @@ impl Default for SavedState {
             positions: HashMap::new(),
             visible: true,
             recent: Vec::new(),
+            display_area_overrides: HashMap::new(),
+            display_area_baselines: HashMap::new(),
+            default_display_area_override: None,
+            overlay_anchor: None,
         }
     }
 }
@@ -144,60 +158,48 @@ struct PendingClick {
     timer_id: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 enum DisplayArea {
     #[default]
     StatusBar,
-    TopOverlay,
-    BottomOverlay,
+    Overlay,
 }
 
 impl DisplayArea {
     fn parse(raw: Option<&str>) -> Self {
         match raw {
-            Some("top-overlay") => Self::TopOverlay,
-            Some("bottom-overlay") => Self::BottomOverlay,
+            Some("overlay") => Self::Overlay,
             _ => Self::StatusBar,
         }
     }
 
     fn is_overlay(self) -> bool {
-        self != Self::StatusBar
+        self == Self::Overlay
     }
+}
 
-    fn overlay_anchor(self) -> &'static str {
-        match self {
-            Self::BottomOverlay => "bottom-center",
-            _ => "top-center",
-        }
+fn scope_key(ctx: Option<&Invocation>) -> String {
+    // Reading `project.root()` requires `project.read`, which Fish Reader intentionally does not
+    // request; fall back to the shared scope when the host denies it.
+    ctx.and_then(Invocation::project)
+        .and_then(|project| project.root().ok())
+        .unwrap_or_else(|| GLOBAL_SCOPE.into())
+}
+
+fn normalized_setting_str(raw: Option<String>) -> &'static str {
+    match DisplayArea::parse(raw.as_deref()) {
+        DisplayArea::StatusBar => "status-bar",
+        DisplayArea::Overlay => "overlay",
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct DisplayConfig {
     area: DisplayArea,
+    anchor: String,
     color: String,
     opacity: f64,
-}
-
-fn read_display_config() -> DisplayConfig {
-    let area = DisplayArea::parse(host::setting_string("displayArea").as_deref());
-    let color = host::setting_string("overlayColor")
-        .filter(|s| {
-            s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
-        })
-        .unwrap_or_else(|| DEFAULT_OVERLAY_COLOR.into());
-    let opacity = host::setting("overlayOpacity")
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| value.is_finite())
-        .map_or(DEFAULT_OVERLAY_OPACITY, |value| {
-            value.clamp(MIN_OVERLAY_OPACITY, MAX_OVERLAY_OPACITY)
-        });
-    DisplayConfig {
-        area,
-        color,
-        opacity,
-    }
 }
 
 fn hidden_window_item() -> StatusItem {
@@ -263,6 +265,46 @@ impl FishReader {
                 LogLevel::Warn,
                 &format!("Could not save Fish Reader state: {error}"),
             );
+        }
+    }
+
+    fn resolve_display_config(&self, ctx: Option<&Invocation>) -> DisplayConfig {
+        let raw = host::setting_string("displayArea");
+        let setting_area = DisplayArea::parse(raw.as_deref());
+        let overrides = &self.saved.display_area_overrides;
+        let area = if ctx.is_none() {
+            overrides
+                .get(GLOBAL_SCOPE)
+                .copied()
+                .or(self.saved.default_display_area_override)
+        } else {
+            let scope = scope_key(ctx);
+            overrides.get(&scope).copied()
+        }
+        .unwrap_or(setting_area);
+        let anchor = self
+            .saved
+            .overlay_anchor
+            .as_deref()
+            .filter(|anchor| is_valid_overlay_anchor(anchor))
+            .unwrap_or(DEFAULT_OVERLAY_ANCHOR)
+            .to_owned();
+        let color = host::setting_string("overlayColor")
+            .filter(|s| {
+                s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .unwrap_or_else(|| DEFAULT_OVERLAY_COLOR.into());
+        let opacity = host::setting("overlayOpacity")
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .map_or(DEFAULT_OVERLAY_OPACITY, |value| {
+                value.clamp(MIN_OVERLAY_OPACITY, MAX_OVERLAY_OPACITY)
+            });
+        DisplayConfig {
+            area,
+            anchor,
+            color,
+            opacity,
         }
     }
 
@@ -412,13 +454,13 @@ impl FishReader {
         }
     }
 
-    fn page(&mut self, forward: bool) -> Result<(), Error> {
+    fn page(&mut self, forward: bool, ctx: &Invocation) -> Result<(), Error> {
         self.cancel_pending_click();
         if !self.saved.visible {
             return Ok(());
         }
         let Some(book) = self.readable_book() else {
-            return self.open_dialog("chapters");
+            return self.open_dialog("chapters", ctx);
         };
         let offset = if forward {
             book.next_offset(self.offset, self.max_chars)
@@ -427,16 +469,16 @@ impl FishReader {
         };
         if offset != self.offset {
             self.set_offset(offset);
-            self.refresh_status(true);
+            self.refresh_status(Some(ctx));
             self.update_dialog();
         }
         Ok(())
     }
 
-    fn handle_content_click_at(&mut self, now: Instant) -> Result<(), Error> {
+    fn handle_content_click_at(&mut self, now: Instant, ctx: &Invocation) -> Result<(), Error> {
         if self.readable_book().is_none() {
             self.cancel_pending_click();
-            return self.open_dialog("chapters");
+            return self.open_dialog("chapters", ctx);
         }
         if let Some(prev) = self.pending_content_click.take() {
             if let Some(id) = prev.timer_id {
@@ -445,18 +487,18 @@ impl FishReader {
             if now.saturating_duration_since(prev.at)
                 <= Duration::from_millis(DOUBLE_CLICK_WINDOW_MS)
             {
-                self.toggle_visible();
+                self.toggle_visible(ctx);
                 return Ok(());
             }
             if prev.flip_next && self.saved.visible {
-                self.page(true)?;
+                self.page(true, ctx)?;
             }
         }
         let timer_id = if self.saved.visible {
             self.click_timer_seq = self.click_timer_seq.wrapping_add(1);
             let id = format!("{CONTENT_CLICK_TIMER_ID}-{}", self.click_timer_seq);
             if host::schedule(&id, DOUBLE_CLICK_WINDOW_MS as u32).is_err() {
-                return self.page(true);
+                return self.page(true, ctx);
             }
             Some(id)
         } else {
@@ -474,28 +516,100 @@ impl FishReader {
         self.book.as_ref().filter(|book| book.total_chars > 0)
     }
 
-    fn toggle_visible(&mut self) {
+    fn toggle_visible(&mut self, ctx: &Invocation) {
         self.cancel_pending_click();
         self.saved.visible = !self.saved.visible;
         self.save();
-        self.refresh_status(true);
+        self.refresh_status(Some(ctx));
+    }
+
+    fn toggle_display_area(
+        &mut self,
+        ctx: &Invocation,
+        arg: Option<&str>,
+    ) -> Result<(), Error> {
+        let scope = scope_key(Some(ctx));
+        let next = match arg {
+            Some("overlay") => DisplayArea::Overlay,
+            Some("status-bar") => DisplayArea::StatusBar,
+            _ => match self.resolve_display_config(Some(ctx)).area {
+                DisplayArea::StatusBar => DisplayArea::Overlay,
+                DisplayArea::Overlay => DisplayArea::StatusBar,
+            },
+        };
+        self.saved
+            .display_area_overrides
+            .insert(scope.clone(), next);
+        self.saved.default_display_area_override = Some(next);
+        let current = normalized_setting_str(host::setting_string("displayArea"));
+        self.saved
+            .display_area_baselines
+            .insert(scope, current.into());
+        self.save();
+        self.refresh_status(Some(ctx));
+        Ok(())
+    }
+
+    fn move_overlay(&mut self, ctx: &Invocation) -> Result<(), Error> {
+        let zh = chinese_locale();
+        let active = self.resolve_display_config(Some(ctx)).anchor;
+        let labels = if zh {
+            [
+                "左上", "中上", "右上", "左中", "正中", "右中", "左下", "中下", "右下",
+            ]
+        } else {
+            [
+                "Top Left",
+                "Top Center",
+                "Top Right",
+                "Middle Left",
+                "Center",
+                "Middle Right",
+                "Bottom Left",
+                "Bottom Center",
+                "Bottom Right",
+            ]
+        };
+        let items: [_; OVERLAY_ANCHORS.len()] = std::array::from_fn(|i| {
+            let anchor = OVERLAY_ANCHORS[i];
+            let label = labels[i];
+            if anchor == active {
+                PickItem::new(anchor, &format!("✓ {label}"))
+            } else {
+                PickItem::new(anchor, label)
+            }
+        });
+        if let Some(anchor) = host::pick(
+            tr(zh, "Move Floating Bar Position", "移动悬浮条位置"),
+            &items,
+        )? && is_valid_overlay_anchor(&anchor)
+        {
+            self.saved.overlay_anchor = Some(anchor);
+            self.save();
+            self.refresh_status(Some(ctx));
+        }
+        Ok(())
     }
 
     fn bump_state_revision(&mut self) {
         self.state_revision = self.state_revision.saturating_add(1);
     }
 
-    fn refresh_status(&mut self, windowed: bool) {
+    fn refresh_status(&mut self, ctx: Option<&Invocation>) {
         self.bump_state_revision();
-        let display = read_display_config();
-        if self.refresh_display(&display, windowed) && display.area.is_overlay() {
+        let display = self.resolve_display_config(ctx);
+        if self.refresh_display(display.area, ctx) && display.area.is_overlay() {
             self.update_overlay(&display);
         }
     }
 
-    fn refresh_display(&mut self, display: &DisplayConfig, windowed: bool) -> bool {
-        let windowed = windowed
-            && match self.apply_window_status(display.area) {
+    fn refresh_display(&self, area: DisplayArea, ctx: Option<&Invocation>) -> bool {
+        // Always update the shared global reading and progress items first so status-bar windows
+        // inherit Welcome Mode and page turns immediately, then apply this window's overrides on
+        // top so floating-bar windows hide reading items and keep their own progress menu.
+        self.refresh_global_status();
+        let windowed = ctx.is_some()
+            && match self.apply_window_status(area) {
                 Ok(()) => true,
                 // Only a windowless invocation lacks a window; fall back to global items only.
                 Err(Error::Invalid(message)) if message == "requires an invoking window" => false,
@@ -507,11 +621,7 @@ impl FishReader {
                     true
                 }
             };
-        set_overlay_context(display.area);
-        // Always keep the shared global reading and progress items up to date so any status-bar
-        // window inherits Welcome Mode and page turns immediately; overlay windows hide reading
-        // items through empty window overrides.
-        self.refresh_global_status();
+        set_overlay_context(area);
         windowed
     }
 
@@ -521,7 +631,22 @@ impl FishReader {
             for id in READING_STATUS_IDS {
                 host::set_window_status_item(id, &hidden)?;
             }
-            let _ = host::remove_window_status_item(STATUS_PROGRESS_ID);
+            // Give floating-bar windows their own progress menu pointing at `"status-bar"` while
+            // status-bar windows inherit the global menu pointing at `"overlay"`, so a stale
+            // status-bar window clicking the menu always transitions visibly to the requested area.
+            if let Some((progress, menu)) = self.progress_status(DisplayArea::Overlay) {
+                if let Err(error) =
+                    host::set_window_status_item_menu(STATUS_PROGRESS_ID, &progress, &menu)
+                {
+                    host::log(
+                        LogLevel::Warn,
+                        &format!("Could not set Fish Reader menu: {error}"),
+                    );
+                    host::set_window_status_item(STATUS_PROGRESS_ID, &progress)?;
+                }
+            } else {
+                host::remove_window_status_item(STATUS_PROGRESS_ID)?;
+            }
         } else {
             for id in READING_STATUS_IDS.into_iter().chain([STATUS_PROGRESS_ID]) {
                 host::remove_window_status_item(id)?;
@@ -565,7 +690,7 @@ impl FishReader {
         ]
     }
 
-    fn progress_status(&self) -> Option<(StatusItem, Vec<StatusMenuEntry>)> {
+    fn progress_status(&self, area: DisplayArea) -> Option<(StatusItem, Vec<StatusMenuEntry>)> {
         let book = self.readable_book();
         if !self.saved.visible && book.is_some() {
             return None;
@@ -631,13 +756,29 @@ impl FishReader {
                 tr(zh, "Toggle Welcome Text", "切换欢迎语"),
                 "toggle-visible",
             ),
+            match area {
+                DisplayArea::StatusBar => StatusMenuEntry::action(
+                    tr(zh, "Switch to Floating Bar", "切换到悬浮显示"),
+                    "toggle-display-area",
+                )
+                .with_argument("overlay"),
+                DisplayArea::Overlay => StatusMenuEntry::action(
+                    tr(zh, "Switch to Status Bar", "切换到底栏显示"),
+                    "toggle-display-area",
+                )
+                .with_argument("status-bar"),
+            },
+            StatusMenuEntry::action(
+                tr(zh, "Move Floating Bar Position", "移动悬浮条位置"),
+                "move-overlay",
+            ),
             StatusMenuEntry::action(tr(zh, "Open Settings", "打开设置"), "open-settings"),
         ]);
         Some((progress, menu))
     }
 
     fn refresh_global_progress(&self) {
-        let Some((progress, menu)) = self.progress_status() else {
+        let Some((progress, menu)) = self.progress_status(DisplayArea::StatusBar) else {
             host::remove_status_item(STATUS_PROGRESS_ID);
             return;
         };
@@ -793,7 +934,7 @@ impl FishReader {
         let state = PluginToOverlay::State {
             revision: self.state_revision,
             locale: tr(chinese_locale(), "en", "zh").into(),
-            anchor: display.area.overlay_anchor().into(),
+            anchor: display.anchor.clone(),
             text,
             has_book: book.is_some(),
             welcome_mode: !self.saved.visible,
@@ -813,7 +954,7 @@ impl FishReader {
         }
     }
 
-    fn handle_overlay(&mut self, event: ViewEvent) -> Result<(), Error> {
+    fn handle_overlay(&mut self, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         let ViewEvent::Message(raw) = event else {
             return Ok(());
         };
@@ -823,43 +964,60 @@ impl FishReader {
         let revision = self.state_revision;
         let result = match message {
             OverlayToPlugin::Sync { revision } if revision == self.state_revision => {
-                let display = read_display_config();
+                let display = self.resolve_display_config(Some(ctx));
                 if display.area.is_overlay() {
                     set_overlay_context(display.area);
                 } else {
-                    self.refresh_display(&display, true);
+                    self.refresh_display(display.area, Some(ctx));
                 }
                 return Ok(());
             }
             OverlayToPlugin::Ready | OverlayToPlugin::Sync { .. } => {
-                let display = read_display_config();
-                return if self.refresh_display(&display, true) && display.area.is_overlay() {
+                let display = self.resolve_display_config(Some(ctx));
+                return if self.refresh_display(display.area, Some(ctx)) && display.area.is_overlay()
+                {
                     self.post_overlay_state(&display)
                 } else {
                     Ok(())
                 };
             }
-            OverlayToPlugin::PrevPage => self.page(false),
-            OverlayToPlugin::NextPage => self.page(true),
+            OverlayToPlugin::SetAnchor { anchor } => {
+                if !is_valid_overlay_anchor(&anchor) {
+                    return Ok(());
+                }
+                if self.saved.overlay_anchor.as_deref() != Some(anchor.as_str()) {
+                    self.saved.overlay_anchor = Some(anchor);
+                    self.save();
+                    self.bump_state_revision();
+                }
+                let display = self.resolve_display_config(Some(ctx));
+                return if display.area.is_overlay() {
+                    self.post_overlay_state(&display)
+                } else {
+                    Ok(())
+                };
+            }
+            OverlayToPlugin::PrevPage => self.page(false, ctx),
+            OverlayToPlugin::NextPage => self.page(true, ctx),
             OverlayToPlugin::ToggleWelcome if self.readable_book().is_some() => {
-                self.toggle_visible();
+                self.toggle_visible(ctx);
                 Ok(())
             }
             OverlayToPlugin::ToggleWelcome | OverlayToPlugin::OpenDialog => {
-                self.open_dialog("chapters")
+                self.open_dialog("chapters", ctx)
             }
         };
         if self.state_revision == revision {
-            self.refresh_display(&read_display_config(), true);
+            self.refresh_display(self.resolve_display_config(Some(ctx)).area, Some(ctx));
         }
         result
     }
 
-    fn open_dialog(&mut self, tab: &'static str) -> Result<(), Error> {
+    fn open_dialog(&mut self, tab: &'static str, ctx: &Invocation) -> Result<(), Error> {
         self.cancel_pending_click();
         if matches!(self.error, Some(Error::Denied(_))) {
             self.reload_book();
-            self.refresh_status(true);
+            self.refresh_status(Some(ctx));
         }
         self.reveal_dialog(tab)
     }
@@ -877,7 +1035,7 @@ impl FishReader {
         Ok(())
     }
 
-    fn switch_recent(&mut self, arg: Option<&str>) -> Result<(), Error> {
+    fn switch_recent(&mut self, arg: Option<&str>, ctx: &Invocation) -> Result<(), Error> {
         self.cancel_pending_click();
         let Some(entry) = arg.and_then(|book_id| {
             self.saved
@@ -923,7 +1081,7 @@ impl FishReader {
                     host::notify(NotificationLevel::Warning, "Fish Reader", message);
                     if self.book.is_none() {
                         self.error = Some(Error::Invalid(message.into()));
-                        self.refresh_status(true);
+                        self.refresh_status(Some(ctx));
                         self.update_dialog();
                     }
                     return Ok(());
@@ -937,7 +1095,7 @@ impl FishReader {
                     if self.book.is_none() {
                         let denied = matches!(error, Error::Denied(_));
                         self.error = Some(error);
-                        self.refresh_status(true);
+                        self.refresh_status(Some(ctx));
                         if denied {
                             return self.reveal_dialog("chapters");
                         }
@@ -947,12 +1105,12 @@ impl FishReader {
                 }
             }
         }
-        self.refresh_status(true);
+        self.refresh_status(Some(ctx));
         self.update_dialog();
         Ok(())
     }
 
-    fn pick_file(&mut self) -> Result<(), Error> {
+    fn pick_file(&mut self, ctx: &Invocation) -> Result<(), Error> {
         self.cancel_pending_click();
         let zh = chinese_locale();
         let file_dialog = FileDialog {
@@ -975,16 +1133,16 @@ impl FishReader {
         if self.error.is_some() {
             self.save();
         }
-        self.refresh_status(true);
+        self.refresh_status(Some(ctx));
         if self.error.is_some() {
-            self.open_dialog("chapters")?;
+            self.open_dialog("chapters", ctx)?;
         } else {
             self.update_dialog();
         }
         Ok(())
     }
 
-    fn import_file(&mut self, name: String, base64: String) -> Result<(), Error> {
+    fn import_file(&mut self, name: String, base64: String, ctx: &Invocation) -> Result<(), Error> {
         self.cancel_pending_click();
         validate_name(&name).map_err(book_error)?;
         if base64.len() > MAX_BOOK_BYTES.div_ceil(3) * 4 {
@@ -1017,7 +1175,7 @@ impl FishReader {
             book,
             &bytes,
         );
-        self.refresh_status(true);
+        self.refresh_status(Some(ctx));
         self.post_state("")
     }
 }
@@ -1084,8 +1242,14 @@ impl Plugin for FishReader {
                 &format!("Could not subscribe to Fish Reader settings changes: {error}"),
             );
         }
+        if !self.saved.display_area_baselines.contains_key(GLOBAL_SCOPE) {
+            let current = normalized_setting_str(host::setting_string("displayArea"));
+            self.saved
+                .display_area_baselines
+                .insert(GLOBAL_SCOPE.into(), current.into());
+        }
         self.read_settings();
-        self.refresh_status(false);
+        self.refresh_status(None);
         Ok(())
     }
 
@@ -1096,20 +1260,22 @@ impl Plugin for FishReader {
     fn run_command(
         &mut self,
         id: &str,
-        _ctx: &Invocation,
+        ctx: &Invocation,
         arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
         let revision = self.state_revision;
         match id {
-            "next-page" => self.page(true)?,
-            "prev-page" => self.page(false)?,
-            "content-click" => self.handle_content_click_at(Instant::now())?,
-            "switch-recent" => self.switch_recent(arg)?,
-            "toggle-visible" => self.toggle_visible(),
-            "open-chapters" => self.open_dialog("chapters")?,
-            "open-search" => self.open_dialog("search")?,
+            "next-page" => self.page(true, ctx)?,
+            "prev-page" => self.page(false, ctx)?,
+            "content-click" => self.handle_content_click_at(Instant::now(), ctx)?,
+            "switch-recent" => self.switch_recent(arg, ctx)?,
+            "toggle-visible" => self.toggle_visible(ctx),
+            "toggle-display-area" => self.toggle_display_area(ctx, arg)?,
+            "move-overlay" => self.move_overlay(ctx)?,
+            "open-chapters" => self.open_dialog("chapters", ctx)?,
+            "open-search" => self.open_dialog("search", ctx)?,
             "pick-file" => {
-                if let Err(error) = self.pick_file() {
+                if let Err(error) = self.pick_file(ctx) {
                     host::notify(
                         NotificationLevel::Warning,
                         "Fish Reader",
@@ -1121,20 +1287,69 @@ impl Plugin for FishReader {
             _ => return Err(Error::NotFound(id.into())),
         }
         if self.state_revision == revision {
-            self.refresh_display(&read_display_config(), true);
+            self.refresh_display(self.resolve_display_config(Some(ctx)).area, Some(ctx));
         }
         Ok(None)
     }
 
-    fn handle_events(&mut self, events: &[Event], _ctx: &Invocation) {
+    fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
         let revision = self.state_revision;
         let settings_changed = EventKind::SettingsChanged.name();
-        if events
+        let mut changed_keys = events
             .iter()
-            .any(|event| matches!(event, Event::Other { kind, .. } if kind == settings_changed))
-        {
+            .filter_map(|event| match event {
+                Event::Other { kind, data } if kind == settings_changed => Some(data),
+                _ => None,
+            })
+            .peekable();
+        if changed_keys.peek().is_some() {
+            let mut first_contact_snapshot = false;
+            let mut display_area_key_changed = false;
+            for data in changed_keys {
+                match serde_json::from_str::<Vec<String>>(data) {
+                    Ok(keys) => {
+                        // OpenIDEA's first-contact synthetic `settings-changed` hands over every
+                        // declared setting key at once (`api.rs:1077`); treat that full-schema
+                        // snapshot as baseline initialization rather than an explicit edit.
+                        if keys.len() >= 6
+                            && keys.iter().any(|key| key == "keymapHint")
+                            && keys.iter().any(|key| key == "displayArea")
+                        {
+                            first_contact_snapshot = true;
+                        } else if keys.iter().any(|key| key == "displayArea") {
+                            display_area_key_changed = true;
+                        }
+                    }
+                    Err(_) => display_area_key_changed = true,
+                }
+            }
+            if display_area_key_changed || first_contact_snapshot {
+                let scope = scope_key(Some(ctx));
+                let current = normalized_setting_str(host::setting_string("displayArea"));
+                let previous = self
+                    .saved
+                    .display_area_baselines
+                    .get(&scope)
+                    .map(String::as_str);
+                if display_area_key_changed && previous != Some(current) {
+                    if previous.is_some() {
+                        self.saved.display_area_overrides.remove(&scope);
+                        if scope == GLOBAL_SCOPE || self.saved.display_area_overrides.is_empty() {
+                            self.saved.default_display_area_override = None;
+                        }
+                    }
+                    self.saved
+                        .display_area_baselines
+                        .insert(scope, current.into());
+                    self.save();
+                } else if first_contact_snapshot {
+                    self.saved
+                        .display_area_baselines
+                        .insert(scope, current.into());
+                }
+            }
             self.read_settings();
-            self.refresh_status(true);
+            self.refresh_status(Some(ctx));
             self.update_dialog();
         }
         for event in events {
@@ -1145,13 +1360,13 @@ impl Plugin for FishReader {
                 })
             {
                 self.pending_content_click = None;
-                if read_display_config().area == DisplayArea::StatusBar {
-                    let _ = self.page(true);
+                if self.resolve_display_config(Some(ctx)).area == DisplayArea::StatusBar {
+                    let _ = self.page(true, ctx);
                 }
             }
         }
         if self.state_revision == revision {
-            self.refresh_display(&read_display_config(), true);
+            self.refresh_display(self.resolve_display_config(Some(ctx)).area, Some(ctx));
         }
     }
 }
@@ -1171,24 +1386,24 @@ impl Views for FishReader {
         Ok(View::new(Body::Html(html.into())))
     }
 
-    fn handle(&mut self, view: &str, event: ViewEvent, _ctx: &Invocation) -> Result<(), Error> {
+    fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         if view == OVERLAY_ID {
-            return self.handle_overlay(event);
+            return self.handle_overlay(event, ctx);
         }
         if view != DIALOG_ID {
             return Err(Error::NotFound(view.into()));
         }
         let revision = self.state_revision;
-        let result = self.handle_dialog(event);
+        let result = self.handle_dialog(event, ctx);
         if self.state_revision == revision {
-            self.refresh_display(&read_display_config(), true);
+            self.refresh_display(self.resolve_display_config(Some(ctx)).area, Some(ctx));
         }
         result
     }
 }
 
 impl FishReader {
-    fn handle_dialog(&mut self, event: ViewEvent) -> Result<(), Error> {
+    fn handle_dialog(&mut self, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
         if event.closed() {
             self.initial_tab = None;
             return Ok(());
@@ -1220,7 +1435,7 @@ impl FishReader {
                 let offset = offset.min(book.total_chars.saturating_sub(1));
                 self.saved.visible = true;
                 self.set_offset(offset);
-                self.refresh_status(true);
+                self.refresh_status(Some(ctx));
                 return post(&PluginToWeb::JumpAck { book_id, offset });
             }
             WebToPlugin::Search {
@@ -1268,8 +1483,8 @@ impl FishReader {
                 }
                 post(&payload)
             }
-            WebToPlugin::ImportFile { name, base64 } => self.import_file(name, base64),
-            WebToPlugin::PickFile => self.pick_file(),
+            WebToPlugin::ImportFile { name, base64 } => self.import_file(name, base64, ctx),
+            WebToPlugin::PickFile => self.pick_file(ctx),
             WebToPlugin::OpenSettings => return host::open_settings(None),
             WebToPlugin::OpenPermissions => return host::open_permissions(),
         };
@@ -1300,6 +1515,7 @@ mod tests {
         let host = MockHost::install().with_capabilities(&[
             "storage",
             "events",
+            "project.read",
             "fs.read:/books",
             "fs.write:/books",
         ]);
@@ -1307,6 +1523,8 @@ mod tests {
             "next-page",
             "prev-page",
             "toggle-visible",
+            "toggle-display-area",
+            "move-overlay",
             "open-chapters",
             "open-search",
             "pick-file",
@@ -1379,12 +1597,13 @@ mod tests {
 
     fn settings_changed(host: &MockHost, reader: &mut FishReader) {
         reader.handle_events(
-            &[Event::from_other(
-                "settings-changed".into(),
-                r#"{"key":"fish-reader"}"#.into(),
-            )],
+            &[settings_event(r#"{"key":"fish-reader"}"#)],
             &host.invocation(),
         );
+    }
+
+    fn settings_event(data: &str) -> Event {
+        Event::from_other("settings-changed".into(), data.into())
     }
 
     fn content(host: &MockHost) -> StatusItem {
@@ -1417,25 +1636,47 @@ mod tests {
 
     #[test]
     fn display_area_parses_modes_and_falls_back_to_status_bar() {
-        for raw in [None, Some(""), Some("unknown"), Some("status-bar")] {
+        for raw in [
+            None,
+            Some(""),
+            Some("unknown"),
+            Some("status-bar"),
+            Some("top-overlay"),
+            Some("bottom-overlay"),
+        ] {
             assert_eq!(DisplayArea::parse(raw), DisplayArea::StatusBar);
         }
+        assert_eq!(DisplayArea::parse(Some("overlay")), DisplayArea::Overlay);
+        assert!(!DisplayArea::StatusBar.is_overlay());
+        assert!(DisplayArea::Overlay.is_overlay());
         assert_eq!(
-            DisplayArea::parse(Some("top-overlay")),
-            DisplayArea::TopOverlay
+            serde_json::to_value(DisplayArea::StatusBar).unwrap(),
+            "status-bar"
         );
         assert_eq!(
-            DisplayArea::parse(Some("bottom-overlay")),
-            DisplayArea::BottomOverlay
+            serde_json::to_value(DisplayArea::Overlay).unwrap(),
+            "overlay"
         );
-        for (area, is_overlay, anchor) in [
-            (DisplayArea::StatusBar, false, "top-center"),
-            (DisplayArea::TopOverlay, true, "top-center"),
-            (DisplayArea::BottomOverlay, true, "bottom-center"),
-        ] {
-            assert_eq!(area.is_overlay(), is_overlay);
-            assert_eq!(area.overlay_anchor(), anchor);
-        }
+    }
+
+    #[test]
+    fn overlay_config_falls_back_to_the_default_anchor() {
+        let host = test_host();
+        setting(&host, "displayArea", "overlay");
+        host::storage::set(
+            STATE_KEY,
+            r#"{"display_area_override":"status-bar","last_setting_display_area":"overlay"}"#,
+        )
+        .unwrap();
+        let mut reader = activate(&host);
+        let display = reader.resolve_display_config(None);
+        assert_eq!(display.area, DisplayArea::Overlay);
+        assert_eq!(display.anchor, DEFAULT_OVERLAY_ANCHOR);
+        reader.saved.overlay_anchor = Some("invalid".into());
+        assert_eq!(
+            reader.resolve_display_config(None).anchor,
+            DEFAULT_OVERLAY_ANCHOR
+        );
     }
 
     #[test]
@@ -1453,25 +1694,27 @@ mod tests {
         let status_items = host.status_items();
         let menu = host.status_menu(STATUS_PROGRESS_ID);
         assert_eq!(status_items.len(), 4);
-        assert_eq!(menu.len(), 11);
+        assert_eq!(menu.len(), 13);
         command(&host, &mut reader, "content-click");
         let timer_id = host.timers().into_keys().next().unwrap();
 
-        for (area, anchor) in [
-            ("top-overlay", "top-center"),
-            ("bottom-overlay", "bottom-center"),
-        ] {
-            setting(&host, "displayArea", area);
-            settings_changed(&host, &mut reader);
-            assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
-            let items = host.status_items();
-            assert_overlay_status_items_hidden(&host);
-            assert_eq!(items[STATUS_PROGRESS_ID], status_items[STATUS_PROGRESS_ID]);
-            assert_eq!(host.status_menu(STATUS_PROGRESS_ID), menu);
-            let state = last_overlay_state(&host);
-            assert_eq!(state["anchor"], anchor);
-            assert_eq!(state["text"], "ABCDEFGHIJ");
-        }
+        setting(&host, "displayArea", "overlay");
+        settings_changed(&host, &mut reader);
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+        assert_overlay_status_items_hidden(&host);
+        assert_eq!(
+            host.status_items()[STATUS_PROGRESS_ID],
+            status_items[STATUS_PROGRESS_ID]
+        );
+        let mut expected_overlay_menu = menu.clone();
+        let toggle_index = expected_overlay_menu.len() - 3;
+        expected_overlay_menu[toggle_index] =
+            StatusMenuEntry::action("Switch to Status Bar", "toggle-display-area")
+                .with_argument("status-bar");
+        assert_eq!(host.status_menu(STATUS_PROGRESS_ID), expected_overlay_menu);
+        let state = last_overlay_state(&host);
+        assert_eq!(state["anchor"], DEFAULT_OVERLAY_ANCHOR);
+        assert_eq!(state["text"], "ABCDEFGHIJ");
         // Timer fires in the window that is now in overlay mode: must NOT flip the page.
         let overlay_timer = host.fire_timer(&timer_id).unwrap();
         reader.handle_events(&[overlay_timer], &host.invocation());
@@ -1494,15 +1737,349 @@ mod tests {
             .as_ref()
             .and_then(|pending| pending.timer_id.clone())
             .unwrap();
-        setting(&host, "displayArea", "top-overlay");
+        host.set_project_root(Some("/project-b"));
+        setting(&host, "displayArea", "overlay");
         overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
         overlay_message(&host, &mut reader, OverlayToPlugin::Sync { revision: 0 });
         assert!(reader.pending_content_click.is_some());
+        host.set_project_root(Some("/project"));
         setting(&host, "displayArea", "status-bar");
         let fired = host.fire_timer(&pending_timer).unwrap();
         reader.handle_events(&[fired], &host.invocation());
         assert_eq!(reader.offset, 10);
         assert_eq!(content(&host).text, "KLMNOPQRST");
+    }
+
+    #[test]
+    fn progress_menu_switches_display_area_and_restores_it_on_activation() {
+        for (locale, to_floating, to_status, move_overlay) in [
+            (
+                "en",
+                "Switch to Floating Bar",
+                "Switch to Status Bar",
+                "Move Floating Bar Position",
+            ),
+            ("zh-CN", "切换到悬浮显示", "切换到底栏显示", "移动悬浮条位置"),
+        ] {
+            let host = test_host();
+            host.set_locale(locale);
+            host.set_project_root(Some("/project-a"));
+            host.add_external_file(FIRST, ALPHABET);
+            host.set_setting("charsPerPage", "10");
+            setting(&host, "displayArea", "status-bar");
+            let mut reader = activate(&host);
+            pick(&host, &mut reader, FIRST);
+            let items = host.status_items();
+            let menu = host.status_menu(STATUS_PROGRESS_ID);
+            let toggle_index = menu.len() - 3;
+            assert_eq!(
+                menu[toggle_index..toggle_index + 2],
+                [
+                    StatusMenuEntry::action(to_floating, "toggle-display-area")
+                        .with_argument("overlay"),
+                    StatusMenuEntry::action(move_overlay, "move-overlay"),
+                ],
+            );
+
+            reader
+                .run_command("toggle-display-area", &host.invocation(), Some("overlay"))
+                .unwrap();
+            assert_eq!(
+                reader.saved.display_area_overrides["/project-a"],
+                DisplayArea::Overlay
+            );
+            assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+            assert_overlay_status_items_hidden(&host);
+            assert_eq!(
+                host.status_items()[STATUS_PROGRESS_ID],
+                items[STATUS_PROGRESS_ID]
+            );
+            let floating_menu = host.status_menu(STATUS_PROGRESS_ID);
+            assert_eq!(
+                floating_menu[toggle_index..toggle_index + 2],
+                [
+                    StatusMenuEntry::action(to_status, "toggle-display-area")
+                        .with_argument("status-bar"),
+                    StatusMenuEntry::action(move_overlay, "move-overlay"),
+                ],
+            );
+            assert_eq!(last_overlay_state(&host)["anchor"], DEFAULT_OVERLAY_ANCHOR);
+            assert_eq!(last_overlay_state(&host)["text"], "ABCDEFGHIJ");
+
+            host.set_project_root(None);
+            let mut reader = activate(&host);
+            assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+            host.set_project_root(Some("/project-a"));
+            overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
+            assert_overlay_status_items_hidden(&host);
+
+            reader
+                .run_command(
+                    "toggle-display-area",
+                    &host.invocation(),
+                    Some("status-bar"),
+                )
+                .unwrap();
+            assert_eq!(
+                reader.saved.display_area_overrides["/project-a"],
+                DisplayArea::StatusBar
+            );
+            assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], false.into());
+            assert_eq!(host.status_items(), items);
+            assert_eq!(host.status_menu(STATUS_PROGRESS_ID), menu);
+            let reader = activate(&host);
+            assert_eq!(
+                reader.resolve_display_config(None).area,
+                DisplayArea::StatusBar
+            );
+        }
+    }
+
+    #[test]
+    fn display_setting_changes_clear_only_the_affected_project_override() {
+        let host = test_host();
+        let mut reader = activate(&host);
+        host.set_project_root(Some("/project-a"));
+        setting(&host, "displayArea", "status-bar");
+        command(&host, &mut reader, "toggle-display-area");
+        host.set_project_root(Some("/project-b"));
+        setting(&host, "displayArea", "overlay");
+        command(&host, &mut reader, "toggle-display-area");
+        command(&host, &mut reader, "toggle-display-area");
+
+        reader.saved.display_area_baselines.remove("/project-a");
+        reader.saved.display_area_baselines.remove(GLOBAL_SCOPE);
+        reader.save();
+        host.set_project_root(None);
+        setting(&host, "displayArea", "status-bar");
+        let mut reader = activate(&host);
+        assert_eq!(
+            reader.saved.display_area_baselines[GLOBAL_SCOPE],
+            "status-bar"
+        );
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+        assert_eq!(
+            reader.saved.default_display_area_override,
+            Some(DisplayArea::Overlay)
+        );
+        let overrides = reader.saved.display_area_overrides.clone();
+        assert_eq!(overrides["/project-a"], DisplayArea::Overlay);
+        assert_eq!(overrides["/project-b"], DisplayArea::Overlay);
+
+        host.set_project_root(Some("/project-a"));
+        setting(&host, "displayArea", "status-bar");
+        reader.handle_events(
+            &[settings_event(
+                r#"["displayArea","encoding","welcomeText","charsPerPage"]"#,
+            )],
+            &host.invocation(),
+        );
+        assert_eq!(
+            reader.saved.display_area_baselines["/project-a"],
+            "status-bar"
+        );
+        assert_eq!(reader.saved.display_area_overrides, overrides);
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+
+        let storage = host.storage();
+        for (project, setting_value) in [("/project-a", "overlay"), ("/project-b", "status-bar")] {
+            host.set_project_root(Some(project));
+            setting(&host, "displayArea", setting_value);
+            reader.handle_events(
+                &[settings_event(r#"["encoding"]"#), settings_event("[]")],
+                &host.invocation(),
+            );
+            assert_eq!(host.storage(), storage);
+            assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+            assert_eq!(reader.saved.display_area_overrides, overrides);
+            assert_eq!(
+                reader.saved.default_display_area_override,
+                Some(DisplayArea::Overlay)
+            );
+        }
+
+        host.set_project_root(Some("/project-a"));
+        setting(&host, "displayArea", "overlay");
+        reader.handle_events(
+            &[
+                settings_event(r#"["encoding"]"#),
+                settings_event(r#"["displayArea"]"#),
+            ],
+            &host.invocation(),
+        );
+        assert_eq!(reader.saved.display_area_baselines["/project-a"], "overlay");
+        assert!(
+            !reader
+                .saved
+                .display_area_overrides
+                .contains_key("/project-a")
+        );
+        assert_eq!(
+            reader.saved.display_area_overrides["/project-b"],
+            DisplayArea::Overlay
+        );
+        assert_eq!(
+            reader.saved.default_display_area_override,
+            Some(DisplayArea::Overlay)
+        );
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+
+        host.set_project_root(Some("/project-b"));
+        setting(&host, "displayArea", "status-bar");
+        reader.handle_events(&[settings_event(r#"["displayArea"]"#)], &host.invocation());
+        assert_eq!(
+            reader.saved.display_area_baselines["/project-b"],
+            "status-bar"
+        );
+        assert!(reader.saved.display_area_overrides.is_empty());
+        assert_eq!(reader.saved.default_display_area_override, None);
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], false.into());
+    }
+
+    #[test]
+    fn toggling_one_project_keeps_the_other_projects_overlay_in_sync() {
+        let host = test_host();
+        host.add_external_file(FIRST, ALPHABET);
+        let mut reader = activate(&host);
+        pick(&host, &mut reader, FIRST);
+        setting(&host, "displayArea", "overlay");
+        host.set_project_root(Some("/project-b"));
+        overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
+        let mut revision = last_overlay_state(&host)["revision"].as_u64().unwrap();
+
+        for area in [DisplayArea::StatusBar, DisplayArea::Overlay] {
+            host.set_project_root(Some("/project-a"));
+            command(&host, &mut reader, "toggle-display-area");
+            assert_eq!(reader.saved.display_area_overrides["/project-a"], area);
+            assert_eq!(
+                host.context_keys()[OVERLAY_CONTEXT_KEY],
+                area.is_overlay().into()
+            );
+
+            host.set_project_root(Some("/project-b"));
+            assert_eq!(
+                reader.resolve_display_config(Some(&host.invocation())).area,
+                DisplayArea::Overlay
+            );
+            assert!(
+                !reader
+                    .saved
+                    .display_area_overrides
+                    .contains_key("/project-b")
+            );
+            let count = host.view_messages().len();
+            // The mock uses one map for window status and context. Sync reapplies B's own state.
+            overlay_message(&host, &mut reader, OverlayToPlugin::Sync { revision });
+            let state = last_overlay_state(&host);
+            assert_eq!(host.view_messages().len(), count + 1);
+            assert_eq!(state["text"], ALPHABET);
+            assert_eq!(state["revision"], reader.state_revision);
+            assert!(reader.state_revision > revision);
+            assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+            assert_overlay_status_items_hidden(&host);
+
+            revision = reader.state_revision;
+            overlay_message(&host, &mut reader, OverlayToPlugin::Sync { revision });
+            assert_eq!(host.view_messages().len(), count + 1);
+        }
+    }
+
+    #[test]
+    fn move_overlay_picks_and_persists_an_anchor_and_handles_cancellation() {
+        let host = test_host();
+        setting(&host, "displayArea", "overlay");
+        let mut reader = activate(&host);
+        host.set_project_root(Some("/project-b"));
+        overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
+        let revision = reader.state_revision;
+        assert_eq!(last_overlay_state(&host)["anchor"], DEFAULT_OVERLAY_ANCHOR);
+
+        host.set_project_root(Some("/project-a"));
+        host.answer_next_prompt(Some(&["bottom-left"]));
+        command(&host, &mut reader, "move-overlay");
+        let moved = last_overlay_state(&host);
+        assert_eq!(moved["type"], "state");
+        assert_eq!(moved["anchor"], "bottom-left");
+        assert_eq!(moved["revision"], revision + 1);
+
+        host.set_project_root(Some("/project-b"));
+        overlay_message(&host, &mut reader, OverlayToPlugin::Sync { revision });
+        assert_eq!(last_overlay_state(&host), moved);
+
+        let mut reader = activate(&host);
+        overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
+        assert_eq!(last_overlay_state(&host)["anchor"], "bottom-left");
+
+        let storage = host.storage();
+        let count = host.view_messages().len();
+        let revision = reader.state_revision;
+        host.answer_next_prompt(None);
+        command(&host, &mut reader, "move-overlay");
+        assert_eq!(host.storage(), storage);
+        assert_eq!(host.view_messages().len(), count);
+        assert_eq!(reader.state_revision, revision);
+    }
+
+    #[test]
+    fn overlay_anchors_persist_and_sync_between_windows() {
+        let host = test_host();
+        setting(&host, "displayArea", "overlay");
+        let mut reader = activate(&host);
+        host.set_project_root(Some("/project-b"));
+        overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
+        let old_revision = reader.state_revision;
+        host.set_project_root(Some("/project-a"));
+        for anchor in OVERLAY_ANCHORS {
+            let revision = reader.state_revision;
+            overlay_message(
+                &host,
+                &mut reader,
+                OverlayToPlugin::SetAnchor {
+                    anchor: anchor.into(),
+                },
+            );
+            assert_eq!(reader.saved.overlay_anchor.as_deref(), Some(anchor));
+            assert_eq!(last_overlay_state(&host)["anchor"], anchor);
+            assert_eq!(last_overlay_state(&host)["revision"], revision + 1);
+        }
+        let state = last_overlay_state(&host);
+        let storage = host.storage();
+        let count = host.view_messages().len();
+        overlay_message(
+            &host,
+            &mut reader,
+            OverlayToPlugin::SetAnchor {
+                anchor: "middle-center".into(),
+            },
+        );
+        assert_eq!(host.storage(), storage);
+        assert_eq!(host.view_messages().len(), count);
+
+        overlay_message(
+            &host,
+            &mut reader,
+            OverlayToPlugin::SetAnchor {
+                anchor: "bottom-right".into(),
+            },
+        );
+        assert_eq!(last_overlay_state(&host), state);
+        assert_eq!(host.view_messages().len(), count + 1);
+
+        host.set_project_root(Some("/project-b"));
+        overlay_message(
+            &host,
+            &mut reader,
+            OverlayToPlugin::Sync {
+                revision: old_revision,
+            },
+        );
+        assert_eq!(last_overlay_state(&host), state);
+        assert_eq!(host.view_messages().len(), count + 2);
+
+        drop(reader);
+        let mut reader = activate(&host);
+        overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
+        assert_eq!(last_overlay_state(&host)["anchor"], "bottom-right");
     }
 
     #[test]
@@ -1516,7 +2093,7 @@ mod tests {
         assert_eq!(global_items.len(), 4);
 
         host.set_project_root(Some("/project-a"));
-        setting(&host, "displayArea", "top-overlay");
+        setting(&host, "displayArea", "overlay");
         settings_changed(&host, &mut reader);
         assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
         for id in READING_STATUS_IDS {
@@ -1545,7 +2122,7 @@ mod tests {
         // Even when the global default is an overlay, shared global reading items stay updated
         // so a status-bar project inherits Welcome Mode immediately without invoking Fish Reader.
         host.set_project_root(None);
-        setting(&host, "displayArea", "top-overlay");
+        setting(&host, "displayArea", "overlay");
         let mut reader = activate(&host);
         assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
         host.set_project_root(Some("/project-a"));
@@ -1562,7 +2139,7 @@ mod tests {
         // Project A toggles Welcome Mode; inspecting shared global items (Project B's view)
         // must immediately show only the welcome text, never stale book text.
         host.set_project_root(Some("/project-a"));
-        setting(&host, "displayArea", "top-overlay");
+        setting(&host, "displayArea", "overlay");
         overlay_message(&host, &mut reader, OverlayToPlugin::ToggleWelcome);
         for id in READING_STATUS_IDS {
             host::remove_window_status_item(id).unwrap();
@@ -1579,7 +2156,7 @@ mod tests {
     #[test]
     fn overlay_style_settings_validate_color_and_clamp_finite_opacity() {
         let host = test_host();
-        setting(&host, "displayArea", "bottom-overlay");
+        setting(&host, "displayArea", "overlay");
         let mut reader = activate(&host);
         assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
         overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
@@ -1610,7 +2187,7 @@ mod tests {
         host.set_locale("zh-CN");
         host.add_external_file(FIRST, &"ABCDEFGHIJklmnopqrst".repeat(5));
         host.set_setting("charsPerPage", "10");
-        setting(&host, "displayArea", "bottom-overlay");
+        setting(&host, "displayArea", "overlay");
         setting(&host, "welcomeText", "Building...");
         setting(&host, "overlayColor", "#12aBcD");
         host.set_setting("overlayOpacity", "0.6");
@@ -1631,7 +2208,7 @@ mod tests {
             "type": "state",
             "revision": reader.state_revision,
             "locale": "zh",
-            "anchor": "bottom-center",
+            "anchor": DEFAULT_OVERLAY_ANCHOR,
             "text": "ABCDEFGHIJ",
             "hasBook": true,
             "welcomeMode": false,
@@ -1709,14 +2286,14 @@ mod tests {
         pick(&host, &mut reader, FIRST);
 
         host.set_project_root(Some("/project-b"));
-        setting(&host, "displayArea", "bottom-overlay");
+        setting(&host, "displayArea", "overlay");
         overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
         let old_revision = last_overlay_state(&host)["revision"].as_u64().unwrap();
         assert!(old_revision >= 1);
         assert_eq!(last_overlay_state(&host)["welcomeMode"], false);
 
         host.set_project_root(Some("/project-a"));
-        setting(&host, "displayArea", "top-overlay");
+        setting(&host, "displayArea", "overlay");
         overlay_message(&host, &mut reader, OverlayToPlugin::ToggleWelcome);
         let state = last_overlay_state(&host);
         let new_revision = state["revision"].as_u64().unwrap();
@@ -1725,7 +2302,7 @@ mod tests {
         assert!(!host.status_items().contains_key(STATUS_PROGRESS_ID));
 
         host.set_project_root(Some("/project-b"));
-        setting(&host, "displayArea", "bottom-overlay");
+        setting(&host, "displayArea", "overlay");
         setting(&host, "overlayColor", "#123abc");
         let count = host.view_messages().len();
         overlay_message(
@@ -1740,7 +2317,7 @@ mod tests {
         assert_eq!(state["revision"], new_revision);
         assert_eq!(state["welcomeMode"], true);
         assert_eq!(state["text"], "Building...");
-        assert_eq!(state["anchor"], "bottom-center");
+        assert_eq!(state["anchor"], DEFAULT_OVERLAY_ANCHOR);
         assert_eq!(state["fontColor"], "#123abc");
         assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
         assert_overlay_status_items_hidden(&host);
@@ -1764,7 +2341,7 @@ mod tests {
     #[test]
     fn overlay_without_readable_content_keeps_progress_and_opens_chapters() {
         let host = test_host();
-        setting(&host, "displayArea", "top-overlay");
+        setting(&host, "displayArea", "overlay");
         let mut reader = activate(&host);
         overlay_message(&host, &mut reader, OverlayToPlugin::Ready);
         let mut state = json!({
@@ -1824,7 +2401,7 @@ mod tests {
             }
         );
         let menu = host.status_menu(STATUS_PROGRESS_ID);
-        assert_eq!(menu.len(), 6);
+        assert_eq!(menu.len(), 8);
         assert_eq!(menu[3], StatusMenuEntry::Separator);
         let commands = menu
             .iter()
@@ -1840,6 +2417,8 @@ mod tests {
                 "open-search",
                 "pick-file",
                 "toggle-visible",
+                "toggle-display-area",
+                "move-overlay",
                 "open-settings"
             ]
         );
@@ -1995,7 +2574,9 @@ mod tests {
 
         let window = Duration::from_millis(DOUBLE_CLICK_WINDOW_MS);
         let second_click = reader.pending_content_click.as_ref().unwrap().at + window;
-        reader.handle_content_click_at(second_click).unwrap();
+        reader
+            .handle_content_click_at(second_click, &host.invocation())
+            .unwrap();
         assert_welcome_mode(&host, DEFAULT_WELCOME_TEXT);
         assert!(reader.pending_content_click.is_none());
         assert!(host.timers().is_empty());
@@ -2008,15 +2589,19 @@ mod tests {
         assert_eq!(saved.recent[0].offset, 10);
 
         let next_click = second_click + window;
-        reader.handle_content_click_at(next_click).unwrap();
+        reader
+            .handle_content_click_at(next_click, &host.invocation())
+            .unwrap();
         assert_welcome_mode(&host, DEFAULT_WELCOME_TEXT);
         assert!(host.timers().is_empty());
         assert_eq!(reader.offset, 10);
         let expired_click = next_click + window + Duration::from_millis(1);
-        reader.handle_content_click_at(expired_click).unwrap();
+        reader
+            .handle_content_click_at(expired_click, &host.invocation())
+            .unwrap();
         assert_welcome_mode(&host, DEFAULT_WELCOME_TEXT);
         reader
-            .handle_content_click_at(expired_click + window)
+            .handle_content_click_at(expired_click + window, &host.invocation())
             .unwrap();
         assert!(reader.saved.visible);
         assert!(reader.pending_content_click.is_none());
@@ -2026,10 +2611,12 @@ mod tests {
         command(&host, &mut reader, "next-page");
         assert_eq!(content(&host).text, "UVWXYZ");
         let last_page_click = expired_click + window * 2;
-        reader.handle_content_click_at(last_page_click).unwrap();
+        reader
+            .handle_content_click_at(last_page_click, &host.invocation())
+            .unwrap();
         assert_eq!(content(&host).text, "UVWXYZ");
         reader
-            .handle_content_click_at(last_page_click + window)
+            .handle_content_click_at(last_page_click + window, &host.invocation())
             .unwrap();
         assert_welcome_mode(&host, DEFAULT_WELCOME_TEXT);
         assert_eq!(reader.offset, 20);
@@ -2046,7 +2633,9 @@ mod tests {
         let start = Instant::now();
         let after_window = Duration::from_millis(DOUBLE_CLICK_WINDOW_MS + 1);
 
-        reader.handle_content_click_at(start).unwrap();
+        reader
+            .handle_content_click_at(start, &host.invocation())
+            .unwrap();
         assert_eq!(reader.offset, 0);
         assert_eq!(content(&host).text, "ABCDEFGHIJ");
         let first_timer_id = reader
@@ -2061,7 +2650,7 @@ mod tests {
         assert!(reader.pending_content_click.is_none());
 
         reader
-            .handle_content_click_at(start + after_window)
+            .handle_content_click_at(start + after_window, &host.invocation())
             .unwrap();
         assert_eq!(reader.offset, 10);
         let stale_timer_id = reader
@@ -2073,7 +2662,9 @@ mod tests {
         // handling the expired first click and arming a fresh timer.
         let stale_event = host.fire_timer(&stale_timer_id).unwrap();
         let later_click = start + after_window * 2;
-        reader.handle_content_click_at(later_click).unwrap();
+        reader
+            .handle_content_click_at(later_click, &host.invocation())
+            .unwrap();
         assert_eq!(reader.offset, 20);
         let fresh_timer_id = reader
             .pending_content_click
@@ -2139,7 +2730,9 @@ mod tests {
             if !reader.saved.visible {
                 command(&host, &mut reader, "toggle-visible");
             }
-            reader.handle_content_click_at(Instant::now()).unwrap();
+            reader
+                .handle_content_click_at(Instant::now(), &host.invocation())
+                .unwrap();
             assert!(reader.pending_content_click.is_some());
             assert_eq!(host.timers().len(), 1);
             if id == "pick-file" {
@@ -2149,7 +2742,9 @@ mod tests {
             assert!(reader.pending_content_click.is_none(), "{id}");
             assert!(host.timers().is_empty(), "{id}");
         }
-        reader.handle_content_click_at(Instant::now()).unwrap();
+        reader
+            .handle_content_click_at(Instant::now(), &host.invocation())
+            .unwrap();
         let book_id = reader.active_book_id().unwrap();
         message(&host, &mut reader, WebToPlugin::Jump { book_id, offset: 5 });
         assert!(reader.pending_content_click.is_none());
@@ -2157,7 +2752,9 @@ mod tests {
         assert!(reader.saved.visible);
         assert_eq!(reader.offset, 5);
 
-        reader.handle_content_click_at(Instant::now()).unwrap();
+        reader
+            .handle_content_click_at(Instant::now(), &host.invocation())
+            .unwrap();
         message(
             &host,
             &mut reader,
@@ -2168,13 +2765,17 @@ mod tests {
         );
         assert!(reader.pending_content_click.is_none());
         assert!(host.fire_timer(CONTENT_CLICK_TIMER_ID).is_none());
-        reader.handle_content_click_at(Instant::now()).unwrap();
+        reader
+            .handle_content_click_at(Instant::now(), &host.invocation())
+            .unwrap();
         setting(&host, "encoding", "utf-8");
         settings_changed(&host, &mut reader);
         assert!(reader.pending_content_click.is_none());
         assert!(host.fire_timer(CONTENT_CLICK_TIMER_ID).is_none());
 
-        reader.handle_content_click_at(Instant::now()).unwrap();
+        reader
+            .handle_content_click_at(Instant::now(), &host.invocation())
+            .unwrap();
         reader.deactivate();
         assert!(reader.pending_content_click.is_none());
         assert!(host.fire_timer(CONTENT_CLICK_TIMER_ID).is_none());
@@ -2378,7 +2979,7 @@ mod tests {
         };
         reader.save();
         let storage_with_empty = host.storage();
-        reader.refresh_status(true);
+        reader.refresh_status(Some(&host.invocation()));
         let items_with_empty = host.status_items();
         reader
             .run_command(
@@ -2868,9 +3469,10 @@ mod tests {
         let second = "0123456789".repeat(10);
         import(&mut reader, first.as_bytes());
         let first_id = last_message(&host)["bookId"].as_str().unwrap().to_string();
-        assert!(
-            first_id.starts_with(&format!("imported:{:016x}#", content_hash(first.as_bytes())))
-        );
+        assert!(first_id.starts_with(&format!(
+            "imported:{:016x}#",
+            content_hash(first.as_bytes())
+        )));
         command(&host, &mut reader, "next-page");
         assert_eq!(reader.offset, 30);
 
@@ -2887,7 +3489,10 @@ mod tests {
             last_message(&host)["bookId"]
                 .as_str()
                 .unwrap()
-                .starts_with(&format!("imported:{:016x}#", content_hash(first.as_bytes())))
+                .starts_with(&format!(
+                    "imported:{:016x}#",
+                    content_hash(first.as_bytes())
+                ))
         );
         assert_eq!(last_message(&host)["currentOffset"], 30);
         let stored = host::storage::get(STATE_KEY).unwrap();
@@ -2919,7 +3524,10 @@ mod tests {
             last_message(&host)["bookId"]
                 .as_str()
                 .unwrap()
-                .starts_with(&format!("imported:{:016x}#", content_hash(second.as_bytes())))
+                .starts_with(&format!(
+                    "imported:{:016x}#",
+                    content_hash(second.as_bytes())
+                ))
         );
         assert_eq!(last_message(&host)["currentOffset"], 60);
     }
@@ -3023,7 +3631,14 @@ mod tests {
         let parsed: Value = serde_json::from_str(&raw_search).unwrap();
         assert_eq!(parsed["type"], "search_results");
         assert_eq!(parsed["truncated"], true);
-        assert!(parsed["items"][0]["chapterTitle"].as_str().unwrap().chars().count() <= 120);
+        assert!(
+            parsed["items"][0]["chapterTitle"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 120
+        );
 
         // Changing encoding reloads the same path with a new revision so stale jumps are rejected.
         setting(&host, "encoding", "utf-8");
@@ -3060,5 +3675,115 @@ mod tests {
                 .iter()
                 .any(|(_, message)| message.contains("Could not save"))
         );
+    }
+
+    #[test]
+    fn toggle_display_area_and_move_overlay_work_without_project_read_capability() {
+        let host = MockHost::install().with_capabilities(&["storage", "events", "fs.read:/books"]);
+        host.set_project_root(Some("/project-a"));
+        host.add_external_file(FIRST, ALPHABET);
+        let mut reader = activate(&host);
+        pick(&host, &mut reader, FIRST);
+
+        command(&host, &mut reader, "toggle-display-area");
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+        assert_overlay_status_items_hidden(&host);
+
+        host.answer_next_prompt(Some(&["bottom-right"]));
+        command(&host, &mut reader, "move-overlay");
+        assert_eq!(last_overlay_state(&host)["anchor"], "bottom-right");
+
+        // Unrelated SettingsChanged must preserve the menu override even without `project.read`.
+        setting(&host, "encoding", "utf-8");
+        reader.handle_events(
+            &[Event::Other {
+                kind: EventKind::SettingsChanged.name().into(),
+                data: r#"["encoding"]"#.into(),
+            }],
+            &host.invocation(),
+        );
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+
+        // Switching back to status bar also succeeds without `project.read`.
+        command(&host, &mut reader, "toggle-display-area");
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], false.into());
+        assert_eq!(content(&host).text, ALPHABET);
+    }
+
+    #[test]
+    fn activate_after_corrupt_storage_does_not_overwrite_saved_state() {
+        let host = MockHost::install().with_capabilities(&["storage", "events"]);
+        host::storage::set(STATE_KEY, "{not valid json").unwrap();
+        let _reader = activate(&host);
+        assert_eq!(
+            host::storage::get(STATE_KEY).unwrap().as_deref(),
+            Some("{not valid json")
+        );
+    }
+
+    #[test]
+    fn first_contact_settings_snapshot_from_another_window_preserves_menu_override() {
+        let host = MockHost::install().with_capabilities(&["storage", "events", "fs.read:/books"]);
+        host.set_project_root(Some("/project-a"));
+        setting(&host, "displayArea", "status-bar");
+        let mut reader = activate(&host);
+
+        // Window A switches to floating mode via the progress menu.
+        reader
+            .run_command("toggle-display-area", &host.invocation(), Some("overlay"))
+            .unwrap();
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+
+        // Window B opens with a different project displayArea and OpenIDEA sends the synthetic
+        // first-contact snapshot containing every declared setting key.
+        host.set_project_root(Some("/project-b"));
+        setting(&host, "displayArea", "overlay");
+        let first_contact = r#"["displayArea","overlayColor","overlayOpacity","welcomeText","charsPerPage","encoding","chapterPattern","keymapHint"]"#;
+        reader.handle_events(&[settings_event(first_contact)], &host.invocation());
+        assert_eq!(
+            reader.saved.display_area_overrides.get(GLOBAL_SCOPE).copied(),
+            Some(DisplayArea::Overlay)
+        );
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+
+        // An explicit user edit to `displayArea` later clears the override.
+        setting(&host, "displayArea", "status-bar");
+        reader.handle_events(&[settings_event(r#"["displayArea"]"#)], &host.invocation());
+        assert!(!reader.saved.display_area_overrides.contains_key(GLOBAL_SCOPE));
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], false.into());
+    }
+
+    #[test]
+    fn stale_status_bar_window_menu_action_switches_visibly_to_floating_and_back() {
+        let host = MockHost::install().with_capabilities(&["storage", "events", "fs.read:/books"]);
+        host.set_project_root(Some("/project-a"));
+        host.add_external_file(FIRST, ALPHABET);
+        let mut reader = activate(&host);
+        pick(&host, &mut reader, FIRST);
+
+        // Window A uses its status-bar menu item (`argument = "overlay"`).
+        reader
+            .run_command("toggle-display-area", &host.invocation(), Some("overlay"))
+            .unwrap();
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+        assert_overlay_status_items_hidden(&host);
+
+        // Stale Window B still displays the global status-bar menu whose action carries
+        // `argument = "overlay"`. Clicking it must switch Window B visibly to floating mode
+        // instead of toggling the shared override back to status-bar.
+        host.set_project_root(Some("/project-b"));
+        reader
+            .run_command("toggle-display-area", &host.invocation(), Some("overlay"))
+            .unwrap();
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], true.into());
+        assert_overlay_status_items_hidden(&host);
+
+        // Clicking the floating-bar window's menu item (`argument = "status-bar"`) restores
+        // the status bar cleanly.
+        reader
+            .run_command("toggle-display-area", &host.invocation(), Some("status-bar"))
+            .unwrap();
+        assert_eq!(host.context_keys()[OVERLAY_CONTEXT_KEY], false.into());
+        assert_eq!(content(&host).text, ALPHABET);
     }
 }

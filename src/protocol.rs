@@ -3,6 +3,18 @@ use serde::{Deserialize, Serialize};
 pub const DIALOG_ID: &str = "reader-dialog";
 pub const OVERLAY_ID: &str = "reader-overlay";
 pub const OVERLAY_CONTEXT_KEY: &str = "overlay";
+pub const DEFAULT_OVERLAY_ANCHOR: &str = "top-center";
+pub const OVERLAY_ANCHORS: [&str; 9] = [
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+];
 pub const STATUS_PREV_ID: &str = "reader-1-prev";
 pub const STATUS_CONTENT_ID: &str = "reader-2-content";
 pub const STATUS_NEXT_ID: &str = "reader-3-next";
@@ -136,10 +148,15 @@ pub enum PluginToWeb {
 pub enum OverlayToPlugin {
     Ready,
     Sync { revision: u64 },
+    SetAnchor { anchor: String },
     PrevPage,
     NextPage,
     ToggleWelcome,
     OpenDialog,
+}
+
+pub fn is_valid_overlay_anchor(anchor: &str) -> bool {
+    OVERLAY_ANCHORS.contains(&anchor)
 }
 
 /// Messages sent from the Rust plugin to `web/overlay.html` via `host::post_view_message`.

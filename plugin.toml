@@ -33,6 +33,16 @@ title = "Toggle Welcome Text"
 category = "Fish Reader"
 
 [[contributes.commands]]
+id = "toggle-display-area"
+title = "Toggle Display Area"
+category = "Fish Reader"
+
+[[contributes.commands]]
+id = "move-overlay"
+title = "Move Floating Bar Position"
+category = "Fish Reader"
+
+[[contributes.commands]]
 id = "open-chapters"
 title = "Browse Chapters"
 category = "Fish Reader"

@@ -3,9 +3,9 @@
     "displayArea": {
       "type": "string",
       "title": "Display area",
-      "description": "Choose where to show the novel text: native status bar, top floating bar (below the title bar), or bottom floating bar (above the status bar).",
+      "description": "Choose where to show the novel text: native status bar or a draggable transparent floating bar (also switchable from the progress menu; select Floating bar here to reveal font color and opacity controls).",
       "group": "Display",
-      "enum": ["status-bar", "top-overlay", "bottom-overlay"],
+      "enum": ["status-bar", "overlay"],
       "enumOptions": [
         {
           "value": "status-bar",
@@ -13,14 +13,9 @@
           "description": "Show in the native bottom status bar with independent left/right blank click zones."
         },
         {
-          "value": "top-overlay",
-          "label": "Top floating bar",
-          "description": "Transparent borderless bar floating just below the top title bar."
-        },
-        {
-          "value": "bottom-overlay",
-          "label": "Bottom floating bar",
-          "description": "Transparent borderless bar floating just above the status bar (over the bottom of the terminal when open)."
+          "value": "overlay",
+          "label": "Floating bar",
+          "description": "Transparent borderless floating bar; drag with the mouse to snap to any of the 9 window positions."
         }
       ],
       "default": "status-bar"
@@ -28,19 +23,19 @@
     "overlayColor": {
       "type": "string",
       "title": "Floating bar font color",
-      "description": "Text color used in top/bottom floating bar mode (#rrggbb).",
+      "description": "Text color used in floating bar mode (#rrggbb).",
       "group": "Display",
       "presentation": "color",
       "when": {
         "key": "displayArea",
-        "in": ["top-overlay", "bottom-overlay"]
+        "equals": "overlay"
       },
       "default": "#8c929a"
     },
     "overlayOpacity": {
       "type": "number",
       "title": "Floating bar opacity",
-      "description": "Text opacity used in top/bottom floating bar mode (0.1 to 1.0).",
+      "description": "Text opacity used in floating bar mode (0.1 to 1.0).",
       "group": "Display",
       "presentation": "slider",
       "minimum": 0.1,
@@ -48,7 +43,7 @@
       "step": 0.05,
       "when": {
         "key": "displayArea",
-        "in": ["top-overlay", "bottom-overlay"]
+        "equals": "overlay"
       },
       "default": 0.85
     },
