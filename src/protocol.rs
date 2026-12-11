@@ -1,12 +1,18 @@
 use serde::{Deserialize, Serialize};
 
 pub const DIALOG_ID: &str = "reader-dialog";
+pub const OVERLAY_ID: &str = "reader-overlay";
+pub const OVERLAY_CONTEXT_KEY: &str = "overlay";
 pub const STATUS_PREV_ID: &str = "reader-1-prev";
 pub const STATUS_CONTENT_ID: &str = "reader-2-content";
 pub const STATUS_NEXT_ID: &str = "reader-3-next";
 pub const STATUS_PROGRESS_ID: &str = "reader-4-progress";
-pub const BLANK_ZONE_TEXT: &str = "\u{00A0}\u{00A0}\u{00A0}\u{00A0}";
+pub const BLANK_ZONE_TEXT: &str = "\u{00A0}\u{00A0}";
 pub const DEFAULT_WELCOME_TEXT: &str = "Compiling...";
+pub const DEFAULT_OVERLAY_COLOR: &str = "#8c929a";
+pub const DEFAULT_OVERLAY_OPACITY: f64 = 0.85;
+pub const MIN_OVERLAY_OPACITY: f64 = 0.1;
+pub const MAX_OVERLAY_OPACITY: f64 = 1.0;
 pub const MAX_RECENT_BOOKS: usize = 3;
 pub const DOUBLE_CLICK_WINDOW_MS: u64 = 400;
 pub const MAX_STATUS_BYTES: usize = 128;
@@ -121,5 +127,34 @@ pub enum PluginToWeb {
     Notice {
         level: String,
         message: String,
+    },
+}
+
+/// Messages sent from `web/overlay.html` to the Rust plugin via `openidea.postMessage`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OverlayToPlugin {
+    Ready,
+    Sync { revision: u64 },
+    PrevPage,
+    NextPage,
+    ToggleWelcome,
+    OpenDialog,
+}
+
+/// Messages sent from the Rust plugin to `web/overlay.html` via `host::post_view_message`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PluginToOverlay {
+    #[serde(rename_all = "camelCase")]
+    State {
+        revision: u64,
+        locale: String,
+        anchor: String,
+        text: String,
+        has_book: bool,
+        welcome_mode: bool,
+        font_color: String,
+        opacity: f64,
     },
 }

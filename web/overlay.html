@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fish Reader Overlay</title>
+    <style>
+      :root {
+        --reader-color: var(--openidea-fg-secondary, #8c929a);
+        --reader-opacity: 0.85;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: var(--openidea-font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+        font-size: var(--openidea-fs-chrome, 12px);
+        line-height: 1.4;
+      }
+
+      .strip {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        max-width: 100%;
+        min-block-size: 28px;
+      }
+
+      button {
+        appearance: none;
+        border: 0;
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        color: var(--reader-color);
+        opacity: var(--reader-opacity);
+        font: inherit;
+        line-height: inherit;
+        cursor: default;
+      }
+
+      button:hover,
+      button:active {
+        background: transparent;
+        color: var(--reader-color);
+        opacity: var(--reader-opacity);
+      }
+
+      button:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 2px;
+        border-radius: 3px;
+      }
+
+      .zone {
+        flex: 0 0 auto;
+        min-inline-size: 28px;
+        min-block-size: 28px;
+      }
+
+      .zone[hidden] {
+        display: none;
+      }
+
+      .content {
+        flex: 0 1 auto;
+        min-width: 0;
+        min-inline-size: 24px;
+        min-block-size: 28px;
+        padding-inline: 4px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      @media (forced-colors: active) {
+        button,
+        button:hover,
+        button:active {
+          color: CanvasText;
+          opacity: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="strip" id="strip">
+      <button id="btn-prev" class="zone" type="button" aria-label="Previous page" hidden></button>
+      <button id="btn-content" class="content" type="button"></button>
+      <button id="btn-next" class="zone" type="button" aria-label="Next page" hidden></button>
+    </main>
+    <script>
+      (() => {
+        const HEX6 = /^#[0-9a-f]{6}$/i;
+        const DOUBLE_CLICK_WINDOW_MS = 400;
+        const SYNC_INTERVAL_MS = 750;
+        const OVERLAY_HEIGHT = 40;
+        const MIN_OVERLAY_WIDTH = 80;
+        const MAX_OVERLAY_WIDTH = 800;
+
+        const prevBtn = document.getElementById("btn-prev");
+        const contentBtn = document.getElementById("btn-content");
+        const nextBtn = document.getElementById("btn-next");
+
+        const state = {
+          revision: 0,
+          locale: "en",
+          anchor: "top-center",
+          text: "Compiling...",
+          hasBook: false,
+          welcomeMode: false,
+          fontColor: "#8c929a",
+          opacity: 0.85,
+        };
+
+        let clickTimer = null;
+        let lastClickAt = 0;
+        let lastOpenDialogAt = 0;
+        let hasReceivedState = false;
+        let lastAnchor = null;
+        let lastWidth = null;
+
+        function clearClickState() {
+          if (clickTimer !== null) {
+            clearTimeout(clickTimer);
+            clickTimer = null;
+          }
+          lastClickAt = 0;
+        }
+
+        function send(payload) {
+          if (window.openidea && typeof window.openidea.postMessage === "function") {
+            window.openidea.postMessage(JSON.stringify(payload));
+          }
+        }
+
+        function syncPlacement() {
+          if (!window.openidea || !window.openidea.overlay || typeof window.openidea.overlay.place !== "function") {
+            return;
+          }
+          const showZones = state.hasBook && !state.welcomeMode;
+          const zonesWidth = showZones ? 56 : 0;
+          const measured = Math.ceil(contentBtn.scrollWidth) + zonesWidth + 20;
+          const width = Math.min(MAX_OVERLAY_WIDTH, Math.max(MIN_OVERLAY_WIDTH, measured));
+          if (state.anchor === lastAnchor && width === lastWidth) {
+            return;
+          }
+          lastAnchor = state.anchor;
+          lastWidth = width;
+          window.openidea.overlay
+            .place({ anchor: state.anchor, width, height: OVERLAY_HEIGHT })
+            .catch(() => {
+              lastAnchor = null;
+              lastWidth = null;
+            });
+        }
+
+        function render() {
+          const zh = state.locale === "zh";
+          document.documentElement.lang = zh ? "zh-CN" : "en";
+          prevBtn.setAttribute("aria-label", zh ? "上一页" : "Previous page");
+          nextBtn.setAttribute("aria-label", zh ? "下一页" : "Next page");
+
+          const color = HEX6.test(state.fontColor) ? state.fontColor : "#8c929a";
+          const opacity = Number.isFinite(state.opacity)
+            ? Math.min(1, Math.max(0.1, state.opacity))
+            : 0.85;
+          document.documentElement.style.setProperty("--reader-color", color);
+          document.documentElement.style.setProperty("--reader-opacity", String(opacity));
+
+          const showZones = state.hasBook && !state.welcomeMode;
+          prevBtn.hidden = !showZones;
+          nextBtn.hidden = !showZones;
+          contentBtn.textContent = state.text || "Compiling...";
+
+          requestAnimationFrame(syncPlacement);
+        }
+
+        // Prevent mouse/pointer clicks anywhere inside the overlay (including transparent margins)
+        // from stealing focus from the active editor while keeping `click` delivery intact.
+        document.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+        });
+        document.addEventListener("pointerdown", (event) => {
+          event.preventDefault();
+        });
+
+        prevBtn.addEventListener("click", () => {
+          clearClickState();
+          send({ type: "prev_page" });
+        });
+
+        nextBtn.addEventListener("click", () => {
+          clearClickState();
+          send({ type: "next_page" });
+        });
+
+        // One unified timing rule decides single-click vs double-click so a recognized double-click
+        // can never turn the page before entering Welcome Mode.
+        contentBtn.addEventListener("click", (event) => {
+          const now = performance.now();
+          if (!state.hasBook) {
+            clearClickState();
+            if (lastOpenDialogAt > 0 && now - lastOpenDialogAt <= DOUBLE_CLICK_WINDOW_MS) {
+              return;
+            }
+            lastOpenDialogAt = now;
+            send({ type: "open_dialog" });
+            return;
+          }
+          if (event.detail === 0) {
+            clearClickState();
+            if (!state.welcomeMode) {
+              send({ type: "next_page" });
+            }
+            return;
+          }
+          if (lastClickAt > 0 && now - lastClickAt <= DOUBLE_CLICK_WINDOW_MS) {
+            clearClickState();
+            send({ type: "toggle_welcome" });
+            return;
+          }
+          clearClickState();
+          lastClickAt = now;
+          if (!state.welcomeMode) {
+            clickTimer = setTimeout(() => {
+              clearClickState();
+              send({ type: "next_page" });
+            }, DOUBLE_CLICK_WINDOW_MS);
+          }
+        });
+
+        function requestSync() {
+          send({ type: "sync", revision: state.revision });
+        }
+
+        // shortcut: OpenIDEA post_view_message only reaches the invoking window; remove polling
+        // once the host supports broadcasting view messages to all mounted overlays.
+        window.addEventListener("focus", requestSync);
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) requestSync();
+        });
+        setInterval(requestSync, SYNC_INTERVAL_MS);
+
+        if (window.openidea && typeof window.openidea.onMessage === "function") {
+          window.openidea.onMessage((raw) => {
+            let msg;
+            try {
+              msg = JSON.parse(raw);
+            } catch {
+              return;
+            }
+            if (!msg || msg.type !== "state") {
+              return;
+            }
+            const nextRevision = typeof msg.revision === "number" ? msg.revision : state.revision;
+            const nextLocale = typeof msg.locale === "string" ? msg.locale : state.locale;
+            const nextAnchor =
+              msg.anchor === "top-center" || msg.anchor === "bottom-center"
+                ? msg.anchor
+                : state.anchor;
+            const nextText = typeof msg.text === "string" ? msg.text : state.text;
+            const nextHasBook = Boolean(msg.hasBook);
+            const nextWelcomeMode = Boolean(msg.welcomeMode);
+            const nextFontColor =
+              typeof msg.fontColor === "string" ? msg.fontColor : state.fontColor;
+            const nextOpacity = typeof msg.opacity === "number" ? msg.opacity : state.opacity;
+            if (
+              hasReceivedState &&
+              nextRevision === state.revision &&
+              nextLocale === state.locale &&
+              nextAnchor === state.anchor &&
+              nextText === state.text &&
+              nextHasBook === state.hasBook &&
+              nextWelcomeMode === state.welcomeMode &&
+              nextFontColor === state.fontColor &&
+              nextOpacity === state.opacity
+            ) {
+              return;
+            }
+            hasReceivedState = true;
+            clearClickState();
+            state.revision = nextRevision;
+            state.locale = nextLocale;
+            state.anchor = nextAnchor;
+            state.text = nextText;
+            state.hasBook = nextHasBook;
+            state.welcomeMode = nextWelcomeMode;
+            state.fontColor = nextFontColor;
+            state.opacity = nextOpacity;
+            render();
+          });
+        }
+
+        render();
+        send({ type: "ready" });
+      })();
+    </script>
+  </body>
+</html>

@@ -82,3 +82,12 @@ title = "Fish Reader"
 web = "web/index.html"
 width = 680
 height = 520
+
+[[contributes.overlays]]
+id = "reader-overlay"
+web = "web/overlay.html"
+width = 560
+height = 40
+anchor = "top-center"
+when = "plugin.lizhian.fish-reader.overlay"
+interactive = true

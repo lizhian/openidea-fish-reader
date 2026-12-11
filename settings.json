@@ -1,16 +1,68 @@
 {
   "properties": {
+    "displayArea": {
+      "type": "string",
+      "title": "Display area",
+      "description": "Choose where to show the novel text: native status bar, top floating bar (below the title bar), or bottom floating bar (above the status bar).",
+      "group": "Display",
+      "enum": ["status-bar", "top-overlay", "bottom-overlay"],
+      "enumOptions": [
+        {
+          "value": "status-bar",
+          "label": "Status bar",
+          "description": "Show in the native bottom status bar with independent left/right blank click zones."
+        },
+        {
+          "value": "top-overlay",
+          "label": "Top floating bar",
+          "description": "Transparent borderless bar floating just below the top title bar."
+        },
+        {
+          "value": "bottom-overlay",
+          "label": "Bottom floating bar",
+          "description": "Transparent borderless bar floating just above the status bar (over the bottom of the terminal when open)."
+        }
+      ],
+      "default": "status-bar"
+    },
+    "overlayColor": {
+      "type": "string",
+      "title": "Floating bar font color",
+      "description": "Text color used in top/bottom floating bar mode (#rrggbb).",
+      "group": "Display",
+      "presentation": "color",
+      "when": {
+        "key": "displayArea",
+        "in": ["top-overlay", "bottom-overlay"]
+      },
+      "default": "#8c929a"
+    },
+    "overlayOpacity": {
+      "type": "number",
+      "title": "Floating bar opacity",
+      "description": "Text opacity used in top/bottom floating bar mode (0.1 to 1.0).",
+      "group": "Display",
+      "presentation": "slider",
+      "minimum": 0.1,
+      "maximum": 1.0,
+      "step": 0.05,
+      "when": {
+        "key": "displayArea",
+        "in": ["top-overlay", "bottom-overlay"]
+      },
+      "default": 0.85
+    },
     "welcomeText": {
       "type": "string",
       "title": "Welcome text",
-      "description": "Disguise text shown in the status bar when double-clicking the novel text or before opening a book (defaults to Compiling...).",
+      "description": "Disguise text shown in the active reading area when double-clicking the novel text or before opening a book (defaults to Compiling...).",
       "group": "Display",
       "default": "Compiling..."
     },
     "charsPerPage": {
       "type": "integer",
       "title": "Characters per page",
-      "description": "Target characters shown in the status bar per page (10-40, automatically clamped to OpenIDEA's 128-byte UTF-8 status bar limit).",
+      "description": "Target characters shown per page (10-40, automatically clamped to OpenIDEA's 128-byte UTF-8 status bar limit).",
       "group": "Display",
       "presentation": "slider",
       "minimum": 10,
@@ -36,7 +88,7 @@
     "keymapHint": {
       "type": "string",
       "title": "Custom shortcuts",
-      "description": "OpenIDEA manages custom shortcuts in Settings › Keymap › Fish Reader. Defaults: Next Page (Ctrl+Alt+Right), Previous Page (Ctrl+Alt+Left). Double-click the status bar text to toggle welcome text.",
+      "description": "OpenIDEA manages custom shortcuts in Settings › Keymap › Fish Reader. Defaults: Next Page (Ctrl+Alt+Right), Previous Page (Ctrl+Alt+Left). Double-click the novel text in the status bar or floating bar to toggle welcome text.",
       "group": "Shortcuts",
       "default": "Configure in Settings › Keymap › Fish Reader"
     }
