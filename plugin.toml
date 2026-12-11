@@ -1,7 +1,7 @@
 id = "lizhian.fish-reader"
 name = "Fish Reader"
 version = "0.1.0"
-description = "Read local .txt novels discreetly in the OpenIDEA status bar, with chapter navigation, full-text search, automatic encoding detection, and a boss-key toggle."
+description = "Read local .txt novels discreetly in the OpenIDEA status bar, with blank click zones, recent books switching, chapter navigation, full-text search, and double-click welcome text disguise."
 license = "MIT"
 categories = ["tools"]
 engines.openidea = "^1.22"
@@ -13,7 +13,7 @@ required = ["storage", "events"]
 optional = ["fs.read:~/"]
 
 [capabilities.reasons]
-storage = "Persists your reading position per book, active book source, and stealth visibility state."
+storage = "Persists your reading position per book, recent books history, active book source, and welcome text disguise state."
 events = "Reloads the active book and status bar immediately when plugin settings change."
 "fs.read:~/" = "Reads local .txt novels located under your home directory. Without it, you can still import a .txt file from the Fish Reader dialog."
 
@@ -29,7 +29,7 @@ category = "Fish Reader"
 
 [[contributes.commands]]
 id = "toggle-visible"
-title = "Toggle Visibility"
+title = "Toggle Welcome Text"
 category = "Fish Reader"
 
 [[contributes.commands]]
@@ -52,6 +52,18 @@ id = "open-settings"
 title = "Open Settings"
 category = "Fish Reader"
 
+[[contributes.commands]]
+id = "content-click"
+title = "Handle Reader Click"
+category = "Fish Reader"
+hidden = true
+
+[[contributes.commands]]
+id = "switch-recent"
+title = "Switch Recent Book"
+category = "Fish Reader"
+hidden = true
+
 [[contributes.keymaps]]
 command = "next-page"
 key = "Ctrl+Alt+Right"
@@ -60,29 +72,9 @@ key = "Ctrl+Alt+Right"
 command = "prev-page"
 key = "Ctrl+Alt+Left"
 
-[[contributes.keymaps]]
-command = "toggle-visible"
-key = "Ctrl+Alt+H"
-
 [contributes.settings]
 title = "Fish Reader"
-
-[[contributes.settings.pages]]
-id = "general"
-title = "General"
 schema = "settings.json"
-
-[[contributes.settings.pages.actions]]
-title = "Choose Local TXT File"
-command = "pick-file"
-
-[[contributes.settings.pages.actions]]
-title = "Browse Chapters & Jump"
-command = "open-chapters"
-
-[[contributes.settings.pages.actions]]
-title = "Search Text & Jump"
-command = "open-search"
 
 [[contributes.dialogs]]
 id = "reader-dialog"

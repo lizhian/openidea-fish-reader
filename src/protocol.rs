@@ -1,8 +1,14 @@
 use serde::{Deserialize, Serialize};
 
 pub const DIALOG_ID: &str = "reader-dialog";
-pub const STATUS_CONTENT_ID: &str = "content";
-pub const STATUS_PROGRESS_ID: &str = "progress";
+pub const STATUS_PREV_ID: &str = "reader-1-prev";
+pub const STATUS_CONTENT_ID: &str = "reader-2-content";
+pub const STATUS_NEXT_ID: &str = "reader-3-next";
+pub const STATUS_PROGRESS_ID: &str = "reader-4-progress";
+pub const BLANK_ZONE_TEXT: &str = "\u{00A0}\u{00A0}\u{00A0}\u{00A0}";
+pub const DEFAULT_WELCOME_TEXT: &str = "Compiling...";
+pub const MAX_RECENT_BOOKS: usize = 3;
+pub const DOUBLE_CLICK_WINDOW_MS: u64 = 400;
 pub const MAX_STATUS_BYTES: usize = 128;
 pub const MAX_BOOK_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SEARCH_RESULTS: usize = 200;

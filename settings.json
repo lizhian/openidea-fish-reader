@@ -1,11 +1,22 @@
 {
   "properties": {
-    "filePath": {
+    "welcomeText": {
       "type": "string",
-      "title": "Local TXT file path",
-      "description": "Path to a local .txt novel (supports ~/ paths; max 16 MiB). For files outside your home folder, import them in the Chapters/Search dialog.",
-      "group": "Book",
-      "default": ""
+      "title": "Welcome text",
+      "description": "Disguise text shown in the status bar when double-clicking the novel text or before opening a book (defaults to Compiling...).",
+      "group": "Display",
+      "default": "Compiling..."
+    },
+    "charsPerPage": {
+      "type": "integer",
+      "title": "Characters per page",
+      "description": "Target characters shown in the status bar per page (10-40, automatically clamped to OpenIDEA's 128-byte UTF-8 status bar limit).",
+      "group": "Display",
+      "presentation": "slider",
+      "minimum": 10,
+      "maximum": 40,
+      "step": 1,
+      "default": 30
     },
     "encoding": {
       "type": "string",
@@ -14,13 +25,6 @@
       "group": "Book",
       "enum": ["auto", "utf-8", "gb18030", "big5", "utf-16le", "utf-16be"],
       "default": "auto"
-    },
-    "charsPerPage": {
-      "type": "integer",
-      "title": "Characters per page",
-      "description": "Target characters shown in the status bar per page (10-40, automatically clamped to OpenIDEA's 128-byte UTF-8 status bar limit).",
-      "group": "Display",
-      "default": 30
     },
     "chapterPattern": {
       "type": "string",
@@ -32,7 +36,7 @@
     "keymapHint": {
       "type": "string",
       "title": "Custom shortcuts",
-      "description": "OpenIDEA manages custom shortcuts in Settings › Keymap › Fish Reader. Defaults: Next Page (Ctrl+Alt+Right), Previous Page (Ctrl+Alt+Left), Toggle Visibility (Ctrl+Alt+H).",
+      "description": "OpenIDEA manages custom shortcuts in Settings › Keymap › Fish Reader. Defaults: Next Page (Ctrl+Alt+Right), Previous Page (Ctrl+Alt+Left). Double-click the status bar text to toggle welcome text.",
       "group": "Shortcuts",
       "default": "Configure in Settings › Keymap › Fish Reader"
     }
